@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { AppSettings, Campaign, OutlookAccount, Recipient } from '../../shared/types';
 import { createId, db, recomputeCampaignStats } from '../../shared/db';
-import { loadSettings } from '../../shared/settings';
+import { loadSettings, saveSettings } from '../../shared/settings';
 import type { ExtractedContact } from '../../shared/parsers';
 import { RecipientImporter } from '../components/RecipientImporter';
 import { RecipientTable } from '../components/RecipientTable';
@@ -108,8 +108,9 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
           masterSubject: 'Quick note for {{first_name|you}}',
           masterBody:
             'Hi {{name|there}},\n\nI came across your background and wanted to connect...\n\nBest,\n{{my_name}}\n{{my_phone}}',
-          instructions:
-            'Keep it concise (120-160 words), warm, and naturally reference 1-2 relevant highlights from their bio or resume.',
+          instructions: '',
+          additionalPrompt: '',
+          tailorWithoutBio: false,
           executionMode: 'review_first',
         },
         scheduleConfig: { ...s.defaultSchedule },
@@ -255,16 +256,16 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
     if (!campaign) return;
     setGeneratingId(recipientId);
     setErrorMsg(null);
-    await persistCampaign(campaign);
+    await persistCampaign(campaign, true);
     try {
       const res = await bgApi.tailorOne(campaign.id, recipientId);
       if (!res.ok) {
         setErrorMsg(res.error || 'Tailoring failed.');
       }
       const freshList = await db.recipients
-        .where('campaignId')
-        .equals(campaign.id)
-        .sortBy('orderIndex');
+        .where('[campaignId+orderIndex]')
+        .between([campaign.id, Dexie.minKey], [campaign.id, Dexie.maxKey])
+        .toArray();
       setRecipients(freshList);
     } finally {
       setGeneratingId(null);
@@ -275,20 +276,39 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
     if (!campaign) return;
     setGeneratingAll(true);
     setErrorMsg(null);
-    await persistCampaign(campaign);
+    await persistCampaign(campaign, true);
     try {
       const res = await bgApi.tailorAll(campaign.id, onlyMissing);
       if (!res.ok && res.error) {
         setErrorMsg(res.error);
       }
       const freshList = await db.recipients
-        .where('campaignId')
-        .equals(campaign.id)
-        .sortBy('orderIndex');
+        .where('[campaignId+orderIndex]')
+        .between([campaign.id, Dexie.minKey], [campaign.id, Dexie.maxKey])
+        .toArray();
       setRecipients(freshList);
     } finally {
       setGeneratingAll(false);
     }
+  };
+
+  const handleSaveTailorPrompt = async (name: string, prompt: string) => {
+    if (!settings) return;
+    const nextList = [
+      ...(settings.savedTailorPrompts ?? []),
+      { id: createId('prm'), name, prompt },
+    ];
+    const nextSettings: AppSettings = { ...settings, savedTailorPrompts: nextList };
+    setSettings(nextSettings);
+    await saveSettings(nextSettings);
+  };
+
+  const handleDeleteTailorPrompt = async (id: string) => {
+    if (!settings) return;
+    const nextList = (settings.savedTailorPrompts ?? []).filter((p) => p.id !== id);
+    const nextSettings: AppSettings = { ...settings, savedTailorPrompts: nextList };
+    setSettings(nextSettings);
+    await saveSettings(nextSettings);
   };
 
   const handleSaveAndExit = async () => {
@@ -550,7 +570,11 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
             defaultModel={settings.ai.defaultModel}
             apiKeyConfigured={Boolean(settings.ai.apiKey.trim())}
             recipients={recipients}
+            senderProfile={boundAccount?.senderProfile}
+            savedPrompts={settings.savedTailorPrompts ?? []}
             onChange={(next) => void persistCampaign({ ...campaign, tailorConfig: next })}
+            onSavePrompt={handleSaveTailorPrompt}
+            onDeletePrompt={handleDeleteTailorPrompt}
             onGenerateAll={handleGenerateAll}
             onGenerateOne={handleGenerateOne}
             onEditTailored={(id, subject, body) =>
@@ -559,6 +583,9 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
                 tailoredBody: body,
                 tailorStatus: 'ready',
               })
+            }
+            onUpdateRecipientPrompt={(id, customPrompt) =>
+              void handleUpdateRecipient(id, { customPrompt })
             }
             generatingAll={generatingAll}
             generatingId={generatingId}

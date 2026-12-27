@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
+  buildTailorPrompts,
   normalizeBaseUrl,
   parseTailoredOutput,
   tailorEmailWithXpiki,
@@ -126,5 +127,77 @@ describe('xpikiClient', () => {
     );
     expect(res.subject).toBe('Loved your Rust work, Jordan');
     expect(res.body).toContain('distributed systems');
+  });
+
+  it('injects campaign additionalPrompt and recipient customPrompt into XPIKI messages and runs even without bio', async () => {
+    const built = buildTailorPrompts({
+      masterSubject: 'Quick intro',
+      masterBody: 'Hi {{name}}, let us chat.',
+      additionalPrompt: 'Keep under 90 words and write in a friendly casual tone.',
+      recipientPrompt: 'Mention we met at PyCon.',
+      recipient: {
+        name: 'Taylor',
+        email: 'taylor@example.com',
+        bioText: '',
+        customFields: {},
+      },
+    });
+
+    expect(built.systemPrompt).toContain('ADDITIONAL PROMPT FROM USER');
+    expect(built.userPrompt).toContain('Keep under 90 words and write in a friendly casual tone.');
+    expect(built.userPrompt).toContain('Mention we met at PyCon.');
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  subject: 'Great meeting you at PyCon, Taylor',
+                  body: 'Hey Taylor! Awesome meeting you at PyCon — would love to chat soon.',
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const res = await tailorEmailWithXpiki({
+      aiConfig: {
+        baseUrl: 'https://api.xpiki.com/v1',
+        apiKey: 'xpiki-test-key',
+        defaultModel: 'gpt-4o-mini',
+        temperature: 0.7,
+        maxConcurrency: 3,
+      },
+      masterSubject: 'Quick intro',
+      masterBody: 'Hi {{name}}, let us chat.',
+      instructions: '',
+      additionalPrompt: 'Keep under 90 words and write in a friendly casual tone.',
+      recipient: {
+        id: 'r3',
+        campaignId: 'c1',
+        email: 'taylor@example.com',
+        name: 'Taylor',
+        bioText: '',
+        customFields: {},
+        customPrompt: 'Mention we met at PyCon.',
+        tailorStatus: 'none',
+        sendStatus: 'pending',
+        attempts: 0,
+        orderIndex: 0,
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const bodySent = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(bodySent.messages[1].content).toContain('Keep under 90 words');
+    expect(bodySent.messages[1].content).toContain('Mention we met at PyCon.');
+    expect(res.subject).toBe('Great meeting you at PyCon, Taylor');
   });
 });

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MailMate for Outlook",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Automated personalized and bulk email campaigns for Outlook with multi-account isolation, background sending, and XPIKI AI tailoring.",
   "browser_specific_settings": {
     "gecko": {

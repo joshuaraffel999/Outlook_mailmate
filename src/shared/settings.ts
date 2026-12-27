@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     dailyLimit: 200,
     dryRunMode: 'off',
   },
+  savedTailorPrompts: [],
 };
 
 function hasBrowserStorage(): boolean {
@@ -46,6 +47,9 @@ export async function loadSettings(): Promise<AppSettings> {
       ...DEFAULT_SETTINGS.defaultSchedule,
       ...(stored.defaultSchedule ?? {}),
     },
+    savedTailorPrompts: Array.isArray(stored.savedTailorPrompts)
+      ? stored.savedTailorPrompts
+      : [],
   };
 }
 

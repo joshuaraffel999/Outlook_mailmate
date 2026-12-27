@@ -92,6 +92,9 @@ async function handleTailorOne(
       masterSubject: campaign.tailorConfig.masterSubject,
       masterBody: campaign.tailorConfig.masterBody,
       instructions: campaign.tailorConfig.instructions,
+      additionalPrompt: campaign.tailorConfig.additionalPrompt,
+      recipientPrompt: recipient.customPrompt,
+      tailorWithoutBio: campaign.tailorConfig.tailorWithoutBio,
       recipient,
       sender: account?.senderProfile,
     });

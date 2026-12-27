@@ -171,34 +171,40 @@ export async function testXpikiConnection(
   };
 }
 
-export async function tailorEmailWithXpiki(params: {
-  aiConfig: AIConfig;
-  modelOverride?: string;
+export interface TailorPromptBuildInput {
   masterSubject: string;
   masterBody: string;
-  instructions: string;
-  recipient: Recipient;
-  sender?: SenderProfile;
-}): Promise<TailorResult> {
-  const { aiConfig, modelOverride, masterSubject, masterBody, instructions, recipient, sender } = params;
-  const model = (modelOverride || aiConfig.defaultModel || 'gpt-4o-mini').trim();
+  instructions?: string;
+  additionalPrompt?: string;
+  recipientPrompt?: string;
+  recipient: Partial<Recipient>;
+  sender?: Partial<SenderProfile>;
+}
+
+/**
+ * Builds the exact system & user prompts sent to XPIKI.
+ * Exported as a pure function so both the UI "Preview Prompt" drawer and tests use the exact same output.
+ */
+export function buildTailorPrompts(input: TailorPromptBuildInput): {
+  systemPrompt: string;
+  userPrompt: string;
+  renderedMasterSubject: string;
+  renderedMasterBody: string;
+} {
+  const {
+    masterSubject,
+    masterBody,
+    instructions = '',
+    additionalPrompt = '',
+    recipientPrompt = '',
+    recipient,
+    sender,
+  } = input;
+
   const renderedMasterSubject = renderTemplate(masterSubject, { recipient, sender });
   const renderedMasterBody = renderTemplate(masterBody, { recipient, sender });
 
-  // Graceful fallback if recipient has no bio/resume at all
   const bio = (recipient.bioText ?? '').trim();
-  if (!bio && Object.keys(recipient.customFields ?? {}).length === 0) {
-    return {
-      subject: renderedMasterSubject,
-      body: renderedMasterBody,
-      modelUsed: 'template-fallback (no bio)',
-    };
-  }
-
-  if (!aiConfig.apiKey.trim()) {
-    throw new Error('XPIKI API key is not configured. Open Settings to add your API key.');
-  }
-
   const truncatedBio = bio.length > 10_000 ? `${bio.slice(0, 10_000)}\n...[truncated]` : bio;
   const customLines = Object.entries(recipient.customFields ?? {})
     .filter(([, v]) => Boolean(v))
@@ -218,30 +224,106 @@ export async function tailorEmailWithXpiki(params: {
         .join('\n')
     : '';
 
+  const hasCustomDirective = Boolean(additionalPrompt.trim() || recipientPrompt.trim());
+
   const systemPrompt = [
     'You are an expert email copywriter.',
     'Tailor the provided Master Email specifically for the recipient using their bio/resume and profile.',
-    'Keep the core intent, offer, and call-to-action from the Master Email intact, while naturally weaving in genuine, specific references from the recipient bio/resume.',
-    'Do NOT fabricate facts not present in the recipient bio or Master Email.',
+    'Keep the core intent, offer, and call-to-action from the Master Email intact, while naturally weaving in genuine, specific references from the recipient bio/resume when available.',
+    hasCustomDirective
+      ? 'CRITICAL: Strictly follow every requirement in the user\'s "ADDITIONAL PROMPT FROM USER" and "RECIPIENT-SPECIFIC INSTRUCTIONS" sections — they take top priority over generic style defaults.'
+      : '',
+    'Do NOT fabricate facts not present in the recipient bio, Master Email, or user prompt.',
     'Return ONLY a valid JSON object with exactly two string keys: "subject" and "body".',
     'The "body" must be plain email text with normal line breaks (no markdown bold/asterisks, no code fences).',
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const userPrompt = [
+    additionalPrompt.trim()
+      ? `=== ADDITIONAL PROMPT FROM USER (STRICTLY FOLLOW) ===\n${additionalPrompt.trim()}\n`
+      : '',
+    recipientPrompt.trim()
+      ? `=== RECIPIENT-SPECIFIC INSTRUCTIONS (STRICTLY FOLLOW) ===\n${recipientPrompt.trim()}\n`
+      : '',
     '=== MASTER EMAIL ===',
     `Subject: ${renderedMasterSubject}`,
     `Body:\n${renderedMasterBody}`,
-    instructions.trim() ? `\n=== TAILORING INSTRUCTIONS ===\n${instructions.trim()}` : '',
+    instructions.trim() ? `\n=== TAILORING GUIDELINES ===\n${instructions.trim()}` : '',
     senderSummary ? `\n=== SENDER CONTACT INFO ===\n${senderSummary}` : '',
     '\n=== RECIPIENT PROFILE ===',
     `Name: ${recipient.name || '(Unknown)'}`,
-    `Email: ${recipient.email}`,
+    `Email: ${recipient.email || '(Unknown)'}`,
     customLines ? `Additional Fields:\n${customLines}` : '',
-    truncatedBio ? `Bio / Resume:\n${truncatedBio}` : '',
+    truncatedBio ? `Bio / Resume:\n${truncatedBio}` : 'Bio / Resume: (None provided)',
     '\nRespond strictly with JSON: {"subject": "...", "body": "..."}',
   ]
     .filter(Boolean)
     .join('\n');
+
+  return {
+    systemPrompt,
+    userPrompt,
+    renderedMasterSubject,
+    renderedMasterBody,
+  };
+}
+
+export async function tailorEmailWithXpiki(params: {
+  aiConfig: AIConfig;
+  modelOverride?: string;
+  masterSubject: string;
+  masterBody: string;
+  instructions: string;
+  additionalPrompt?: string;
+  recipientPrompt?: string;
+  tailorWithoutBio?: boolean;
+  recipient: Recipient;
+  sender?: SenderProfile;
+}): Promise<TailorResult> {
+  const {
+    aiConfig,
+    modelOverride,
+    masterSubject,
+    masterBody,
+    instructions,
+    additionalPrompt = '',
+    recipientPrompt = '',
+    tailorWithoutBio = false,
+    recipient,
+    sender,
+  } = params;
+
+  const model = (modelOverride || aiConfig.defaultModel || 'gpt-4o-mini').trim();
+  const effectiveRecipientPrompt = (recipientPrompt || recipient.customPrompt || '').trim();
+  const { systemPrompt, userPrompt, renderedMasterSubject, renderedMasterBody } = buildTailorPrompts(
+    {
+      masterSubject,
+      masterBody,
+      instructions,
+      additionalPrompt,
+      recipientPrompt: effectiveRecipientPrompt,
+      recipient,
+      sender,
+    },
+  );
+
+  // Fast template fallback only when recipient has no bio/customFields AND no additional prompt / override is active
+  const bio = (recipient.bioText ?? '').trim();
+  const hasRecipientInfo = Boolean(bio || Object.keys(recipient.customFields ?? {}).length > 0);
+  const hasExplicitPrompt = Boolean(additionalPrompt.trim() || effectiveRecipientPrompt);
+  if (!hasRecipientInfo && !hasExplicitPrompt && !tailorWithoutBio) {
+    return {
+      subject: renderedMasterSubject,
+      body: renderedMasterBody,
+      modelUsed: 'template-fallback (no bio)',
+    };
+  }
+
+  if (!aiConfig.apiKey.trim()) {
+    throw new Error('XPIKI API key is not configured. Open Settings to add your API key.');
+  }
 
   const url = `${normalizeBaseUrl(aiConfig.baseUrl)}/chat/completions`;
   const headers = {

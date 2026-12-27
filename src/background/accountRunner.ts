@@ -436,6 +436,9 @@ export class MultiAccountRunnerManager {
               masterSubject: campaign.tailorConfig.masterSubject,
               masterBody: campaign.tailorConfig.masterBody,
               instructions: campaign.tailorConfig.instructions,
+              additionalPrompt: campaign.tailorConfig.additionalPrompt,
+              recipientPrompt: rec.customPrompt,
+              tailorWithoutBio: campaign.tailorConfig.tailorWithoutBio,
               recipient: rec,
               sender: account?.senderProfile,
             });

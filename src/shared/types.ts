@@ -55,10 +55,20 @@ export interface NormalTemplate {
   body: string;
 }
 
+export interface SavedTailorPrompt {
+  id: string;
+  name: string;
+  prompt: string;
+}
+
 export interface TailorConfig {
   masterSubject: string;
   masterBody: string;
   instructions: string;
+  /** High-priority custom prompt given to the AI model before tailoring */
+  additionalPrompt?: string;
+  /** When true, run AI tailoring even if a recipient has no bio/resume */
+  tailorWithoutBio?: boolean;
   modelOverride?: string;
   executionMode: TailorExecutionMode;
 }
@@ -109,6 +119,8 @@ export interface Recipient {
   bioText: string;
   sourceFileName?: string;
   customFields: Record<string, string>;
+  /** Optional one-off prompt override for tailoring this specific recipient */
+  customPrompt?: string;
   tailoredSubject?: string;
   tailoredBody?: string;
   tailorStatus: TailorStatus;
@@ -146,6 +158,7 @@ export interface AppSettings {
   ai: AIConfig;
   behavior: AppBehaviorConfig;
   defaultSchedule: ScheduleConfig;
+  savedTailorPrompts?: SavedTailorPrompt[];
 }
 
 export interface LiveRunnerSnapshot {

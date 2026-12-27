@@ -1,6 +1,6 @@
 {
   "name": "mailmate-for-outlook",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Mozilla Firefox extension for automated Outlook email campaigns with multi-account isolation and XPIKI AI tailoring.",
