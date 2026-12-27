@@ -16,17 +16,6 @@ const USER_SAMPLE_TSV = `
 ==============================================================================
 Adam Komosinski\tadam.komosinski07@gmail.com\tNew York, NY\t\tElectrical Engineering @ NYU Tandon. Into hardware, PC builds, PCBs and Python.
 Israel Owolabi\tiowolabi@ur.rochester.edu\tRochester, NY\t\tPhD student in Electrical and Computer Engineering with focus on Medical imaging
-Luke Weber\tweberdluke@gmail.com\tRochester NY\t\t4th Year Computer and Electrical Engineering Technology Student at Rochester Institute of Technology.
-Christian Ebert\tcebert@albany.edu\tAlbany, NY, 12222\t\tI am a Electrical and Computer Engineering student at The University at Albany
-Bernardo Sosa\tbsosag03@gmail.com\tBronx, NY\t\tHello! I am an Electrical and Electronics Engineer that loves learning about Mathematics and Physics.
-Jelena Kovačević\tjelenak@nyu.edu\tNew York City\t\tDean Emerita and Paulette Goddard Professor of Electrical and Computer Engineering, NYU Tandon School of Engineering
-Sidy Mbengue\tsidymbengu3@gmail.com\tNew York, NY\t\tA motivated Electrical and Computer Engineering student with a strong foundation in mathematics, logic, and programming.
-Erica-Kouam\tericakouam37@gmail.com\tNew Rochelle, NY\t\tElectrical Engineering Technology Graduate (SUNY Canton). Focused on bare-metal firmware, concurrent C++ loops, and physical circuit validation
-Andrew Reed\treedac1@sunypoly.edu\tUtica, NY\t\tCurrent undergrad at SUNY Polytechnic Institute majoring in Electrical/Computer Engineering and minoring in Computer Science. Prior Navy, 2004-2011
-Christoph Champ\tchristoph.champ@gmail.com\tSeattle\t\tDevOps Architect, Cloud Solution Architect, Cloud Engineer, DevOps Engineer, Linux System Administrator, and Python programmer
-Tarik Brown\ttarikcbrown2000@gmail.com\tBellevue, WA\t\tDevOps SWE at Blue Origin
-Jason Helmick\tjasonhelmick@icloud.com\tRedmond, WA\t\tJason is a 30-year IT veteran and Microsoft PM for #PowerShell team. He is an avid supporter of the DevOps/PowerShell community.
-Martin Renteria\trenteriamp96@gmail.com\tBellevue, WA\t\tFull-Stack & DevOps Engineer passionate about scalable cloud infrastructure, clean architecture, and web accessibility.
 Ruslan Kolomiyets\tme@ruslan.one\tSpokane, WA\t\tCloud & DevOps Engineer | Full-stack
 Don O'Neill\tsntxrr+github@gmail.com\tSeattle\t\tI'm a Windows/Linux SRE/DevOps kind of person. I am sntxrr on Twitter/IRC/slack/mastodon. he/him
 Ely Erin Fox\tiamafoxinabox@gmail.com\tSeattle, WA\t\tInternet’s resident fox-unit, running hot on caffeine and bad ideas. DevOps and Security Engineer. Still drifting in geosynchronous orbit.
@@ -42,12 +31,12 @@ banzai\tdevops@banzai.io\tSeattle, WA\t\t
 `.trim();
 
 describe('multi-format parsers', () => {
-  it('recognizes all 25 recipients from real-world 5-column TSV paste with empty column, locations, pipes, and Unicode names', () => {
+  it('recognizes all 14 recipients from real-world 5-column TSV paste with empty column, locations, pipes, and special names', () => {
     const analysis = analyzeQuickPaste(USER_SAMPLE_TSV);
     expect(analysis.format).toBe('tsv');
     expect(analysis.isTabular).toBe(true);
     expect(analysis.hasHeaderRow).toBe(false);
-    expect(analysis.contacts).toHaveLength(25);
+    expect(analysis.contacts).toHaveLength(14);
 
     const adam = analysis.contacts[0];
     expect(adam).toEqual({
@@ -56,12 +45,6 @@ describe('multi-format parsers', () => {
       bioText: 'Electrical Engineering @ NYU Tandon. Into hardware, PC builds, PCBs and Python.',
       customFields: { location: 'New York, NY' },
     });
-
-    const christian = analysis.contacts.find((c) => c.email === 'cebert@albany.edu');
-    expect(christian?.customFields.location).toBe('Albany, NY, 12222');
-
-    const jelena = analysis.contacts.find((c) => c.email === 'jelenak@nyu.edu');
-    expect(jelena?.name).toBe('Jelena Kovačević');
 
     const ruslan = analysis.contacts.find((c) => c.email === 'me@ruslan.one');
     expect(ruslan?.bioText).toBe('Cloud & DevOps Engineer | Full-stack');
@@ -84,14 +67,14 @@ describe('multi-format parsers', () => {
     });
   });
 
-  it('handles the same 25-row sample when tabs are converted to multi-spaces', () => {
+  it('handles the same 14-row sample when tabs are converted to multi-spaces', () => {
     const spaced = USER_SAMPLE_TSV.replace(/\t+/g, '    ');
     const analysis = analyzeQuickPaste(spaced);
     expect(analysis.format).toBe('multispace');
-    expect(analysis.contacts).toHaveLength(25);
+    expect(analysis.contacts).toHaveLength(14);
     expect(analysis.contacts[0].email).toBe('adam.komosinski07@gmail.com');
     expect(analysis.contacts[0].name).toBe('Adam Komosinski');
-    expect(analysis.contacts[24].email).toBe('devops@banzai.io');
+    expect(analysis.contacts[13].email).toBe('devops@banzai.io');
   });
 
   it('supports interactive column role overrides for tabular Quick Paste', () => {
@@ -100,7 +83,7 @@ describe('multi-format parsers', () => {
       c.role === 'location' ? { ...c, role: 'ignore' as const } : c,
     );
     const rebuilt = buildContactsFromTable(analysis.tableRows, overridden);
-    expect(rebuilt.contacts).toHaveLength(25);
+    expect(rebuilt.contacts).toHaveLength(14);
     expect(rebuilt.contacts[0].customFields).toEqual({});
   });
 

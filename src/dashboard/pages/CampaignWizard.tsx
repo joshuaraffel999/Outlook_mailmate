@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import Dexie from 'dexie';
 import {
   ArrowLeft,
   ArrowRight,
@@ -68,11 +69,13 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
       setSettings(s);
 
       if (campaignId) {
-        const existing = await db.campaigns.get(campaignId);
-        const existingRecs = await db.recipients
-          .where('campaignId')
-          .equals(campaignId)
-          .sortBy('orderIndex');
+        const [existing, existingRecs] = await Promise.all([
+          db.campaigns.get(campaignId),
+          db.recipients
+            .where('[campaignId+orderIndex]')
+            .between([campaignId, Dexie.minKey], [campaignId, Dexie.maxKey])
+            .toArray(),
+        ]);
         if (active && existing) {
           setCampaign(existing);
           setRecipients(existingRecs);
@@ -141,10 +144,42 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
     void db.campaigns.put(updated);
   }, [accounts, campaign, defaultAccountKey]);
 
-  const persistCampaign = async (next: Campaign) => {
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCampaignRef = useRef<Campaign | null>(null);
+
+  const flushCampaignSave = async (override?: Campaign) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const target = override ?? pendingCampaignRef.current;
+    pendingCampaignRef.current = null;
+    if (target) {
+      await db.campaigns.put(target);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      void flushCampaignSave();
+    };
+  }, []);
+
+  const persistCampaign = (next: Campaign, immediate = false) => {
     const updated = { ...next, updatedAt: Date.now() };
     setCampaign(updated);
-    await db.campaigns.put(updated);
+    pendingCampaignRef.current = updated;
+
+    if (immediate) {
+      return flushCampaignSave(updated);
+    }
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = setTimeout(() => {
+      void flushCampaignSave();
+    }, 350);
+    return Promise.resolve();
   };
 
   const handleImportContacts = async (contacts: ExtractedContact[]) => {
@@ -259,7 +294,7 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
   const handleSaveAndExit = async () => {
     if (!campaign) return;
     setSaving(true);
-    await persistCampaign(campaign);
+    await persistCampaign(campaign, true);
     await recomputeCampaignStats(campaign.id);
     setSaving(false);
     onBack();
@@ -293,7 +328,7 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
 
     setLaunching(true);
     try {
-      await persistCampaign(campaign);
+      await persistCampaign(campaign, true);
       await recomputeCampaignStats(campaign.id);
       const res = await bgApi.startCampaign(campaign.id);
       if (!res.ok) {

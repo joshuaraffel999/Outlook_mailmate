@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Dexie from 'dexie';
 import {
   ArrowLeft,
   Play,
@@ -11,6 +12,8 @@ import {
   CheckCircle2,
   XCircle,
   Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   ActivityLog,
@@ -30,6 +33,8 @@ interface LiveMonitorProps {
   onBack: () => void;
 }
 
+const PAGE_SIZE = 50;
+
 export const LiveMonitor: React.FC<LiveMonitorProps> = ({
   campaignId,
   accounts,
@@ -40,29 +45,54 @@ export const LiveMonitor: React.FC<LiveMonitorProps> = ({
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [nowMs, setNowMs] = useState(Date.now());
+  const [page, setPage] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
+  const loadingRef = useRef(false);
 
-  const loadData = async () => {
-    const [c, recs, activity] = await Promise.all([
-      db.campaigns.get(campaignId),
-      db.recipients.where('campaignId').equals(campaignId).sortBy('orderIndex'),
-      db.activityLogs.where('campaignId').equals(campaignId).reverse().limit(100).toArray(),
-    ]);
-    if (c) setCampaign(c);
-    setRecipients(recs);
-    setLogs(activity);
-  };
-
-  useEffect(() => {
-    void loadData();
-    const poll = setInterval(() => {
-      void loadData();
-      setNowMs(Date.now());
-    }, 1000);
-    return () => clearInterval(poll);
+  const loadData = useCallback(async () => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
+    try {
+      const [c, recs, activity] = await Promise.all([
+        db.campaigns.get(campaignId),
+        db.recipients
+          .where('[campaignId+orderIndex]')
+          .between([campaignId, Dexie.minKey], [campaignId, Dexie.maxKey])
+          .toArray(),
+        db.activityLogs.where('campaignId').equals(campaignId).reverse().limit(100).toArray(),
+      ]);
+      if (c) setCampaign(c);
+      setRecipients(recs);
+      setLogs(activity);
+    } finally {
+      loadingRef.current = false;
+    }
   }, [campaignId]);
 
   const live = runners.find((r) => r.campaignId === campaignId);
+  const isRunning = campaign?.status === 'running' || live?.status === 'running';
+
+  // Initial load on mount / campaign change
+  useEffect(() => {
+    setPage(0);
+    void loadData();
+  }, [campaignId, loadData]);
+
+  // Only poll IndexedDB while running (every 2.5s); stop completely once paused/stopped/completed!
+  useEffect(() => {
+    if (!isRunning) return;
+    const dbPoll = setInterval(() => {
+      if (!document.hidden) void loadData();
+    }, 2500);
+    const clockTick = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(dbPoll);
+      clearInterval(clockTick);
+    };
+  }, [isRunning, loadData]);
+
   const account = accounts.find((a) => a.accountKey === campaign?.accountKey);
 
   const handleAction = async (fn: () => Promise<{ ok: boolean; error?: string }>) => {
@@ -88,7 +118,6 @@ export const LiveMonitor: React.FC<LiveMonitorProps> = ({
     return <div className="p-8 text-sm text-slate-500">Loading campaign monitor...</div>;
   }
 
-  const isRunning = campaign.status === 'running' || live?.status === 'running';
   const nextSendAt = live?.nextSendAt ?? campaign.nextSendAt;
   const countdownSec = nextSendAt ? Math.max(0, Math.ceil((nextSendAt - nowMs) / 1000)) : 0;
   const total = recipients.length;
@@ -98,6 +127,10 @@ export const LiveMonitor: React.FC<LiveMonitorProps> = ({
     (r) => r.sendStatus === 'pending' || r.sendStatus === 'sending',
   ).length;
   const pct = total > 0 ? Math.round(((sent + failed) / total) * 100) : 0;
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const pageRecipients = recipients.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
   return (
     <div className="max-w-6xl mx-auto space-y-5">
@@ -231,13 +264,36 @@ export const LiveMonitor: React.FC<LiveMonitorProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Recipients Progress List */}
+        {/* Paginated Recipients Progress List */}
         <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-700">
-            Recipient Delivery Queue ({total})
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs font-semibold text-slate-700">
+            <span>Recipient Delivery Queue ({total})</span>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1.5 font-normal">
+                <button
+                  type="button"
+                  disabled={safePage === 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  className="p-1 rounded border border-slate-200 bg-white disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-[11px] text-slate-600">
+                  Page {safePage + 1} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages - 1}
+                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                  className="p-1 rounded border border-slate-200 bg-white disabled:opacity-40"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
           <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 text-xs">
-            {recipients.map((r) => (
+            {pageRecipients.map((r) => (
               <div key={r.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="font-medium text-slate-800 truncate">

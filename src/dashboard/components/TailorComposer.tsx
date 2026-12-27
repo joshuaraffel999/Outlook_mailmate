@@ -1,6 +1,17 @@
 import React, { useState } from 'react';
-import { Sparkles, RefreshCw, CheckCircle2, AlertCircle, Loader2, Edit3 } from 'lucide-react';
+import {
+  Sparkles,
+  RefreshCw,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Edit3,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import type { Recipient, TailorConfig } from '../../shared/types';
+
+const PAGE_SIZE = 30;
 
 interface TailorComposerProps {
   tailorConfig: TailorConfig;
@@ -28,9 +39,13 @@ export const TailorComposer: React.FC<TailorComposerProps> = ({
   generatingId,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
 
   const readyCount = recipients.filter((r) => r.tailorStatus === 'ready').length;
   const missingBioCount = recipients.filter((r) => !r.bioText.trim()).length;
+  const totalPages = Math.max(1, Math.ceil(recipients.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const pageRecipients = recipients.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
   return (
     <div className="space-y-4">
@@ -188,8 +203,9 @@ export const TailorComposer: React.FC<TailorComposerProps> = ({
             Add recipients with bios/resumes in Step 2 to generate tailored emails.
           </div>
         ) : (
+          <>
           <div className="divide-y divide-slate-100 max-h-[360px] overflow-y-auto">
-            {recipients.map((r) => {
+            {pageRecipients.map((r) => {
               const isExpanded = expandedId === r.id;
               const isBusy = generatingId === r.id || r.tailorStatus === 'generating';
               return (
@@ -281,6 +297,36 @@ export const TailorComposer: React.FC<TailorComposerProps> = ({
               );
             })}
           </div>
+          {totalPages > 1 && (
+            <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <span>
+                Showing {safePage * PAGE_SIZE + 1}–
+                {Math.min((safePage + 1) * PAGE_SIZE, recipients.length)} of {recipients.length}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage === 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  className="p-1 rounded border border-slate-200 bg-white disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span>
+                  Page {safePage + 1} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages - 1}
+                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                  className="p-1 rounded border border-slate-200 bg-white disabled:opacity-40"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+          </>
         )}
       </div>
     </div>

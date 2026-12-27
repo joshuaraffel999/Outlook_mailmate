@@ -166,6 +166,15 @@ export class MultiAccountRunnerManager {
     return { ok: true };
   }
 
+  private async abortTabSend(tabId: number | undefined): Promise<void> {
+    if (tabId === undefined) return;
+    try {
+      await browser.tabs.sendMessage(tabId, { type: 'ABORT_SEND' });
+    } catch {
+      // Tab may already be closed
+    }
+  }
+
   async pauseCampaign(campaignId: string, reason?: string): Promise<{ ok: boolean; error?: string }> {
     const campaign = await db.campaigns.get(campaignId);
     if (!campaign) return { ok: false, error: 'Campaign not found.' };
@@ -175,6 +184,7 @@ export class MultiAccountRunnerManager {
     if (runner && runner.campaignId === campaignId) {
       runner.stopped = true;
       if (runner.timerId) clearTimeout(runner.timerId);
+      await this.abortTabSend(runner.boundTabId);
       await this.setTabKeepalive(runner.boundTabId, false);
       this.runners.delete(accountKey);
     }
@@ -210,6 +220,7 @@ export class MultiAccountRunnerManager {
     if (runner && runner.campaignId === campaignId) {
       runner.stopped = true;
       if (runner.timerId) clearTimeout(runner.timerId);
+      await this.abortTabSend(runner.boundTabId);
       await this.setTabKeepalive(runner.boundTabId, false);
       this.runners.delete(accountKey);
     }
@@ -540,6 +551,15 @@ export class MultiAccountRunnerManager {
             }`,
           };
         }
+      }
+
+      // If user paused or stopped while SEND_EMAIL was in-flight, revert 'sending' back to 'pending' cleanly
+      if (runner.stopped) {
+        for (const r of batch) {
+          await db.recipients.update(r.id, { sendStatus: 'pending' });
+        }
+        await recomputeCampaignStats(campaign.id);
+        return;
       }
 
       // Handle critical account/rate-limit stops by pausing the campaign immediately

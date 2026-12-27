@@ -1,7 +1,7 @@
 import browser from 'webextension-polyfill';
 import type { SendEmailPayload } from '../shared/types';
 import { detectOutlookAccount } from './outlookAccount';
-import { sendEmailInOutlookTab } from './outlookAutomation';
+import { abortActiveOutlookSend, sendEmailInOutlookTab } from './outlookAutomation';
 
 let keepalivePort: browser.Runtime.Port | null = null;
 let keepaliveTimer: number | null = null;
@@ -56,6 +56,11 @@ browser.runtime.onMessage.addListener((message: unknown) => {
 
   if (msg.type === 'SET_KEEPALIVE') {
     setKeepalive(Boolean(msg.active));
+    return Promise.resolve({ ok: true });
+  }
+
+  if (msg.type === 'ABORT_SEND') {
+    abortActiveOutlookSend();
     return Promise.resolve({ ok: true });
   }
 

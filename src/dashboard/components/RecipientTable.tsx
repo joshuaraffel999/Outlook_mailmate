@@ -1,7 +1,17 @@
-import React, { useState } from 'react';
-import { Trash2, FileText, Paperclip, Search, AlertCircle } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Trash2,
+  FileText,
+  Paperclip,
+  Search,
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import type { ComposeMode, Recipient } from '../../shared/types';
 import { extractDocumentText, isValidEmail } from '../../shared/parsers';
+
+const PAGE_SIZE = 50;
 
 interface RecipientTableProps {
   recipients: Recipient[];
@@ -19,17 +29,28 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
   onClearAll,
 }) => {
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
   const [editingBioId, setEditingBioId] = useState<string | null>(null);
 
-  const filtered = recipients.filter((r) => {
-    if (!search.trim()) return true;
+  const filtered = useMemo(() => {
+    if (!search.trim()) return recipients;
     const q = search.toLowerCase();
-    return (
-      r.email.toLowerCase().includes(q) ||
-      r.name.toLowerCase().includes(q) ||
-      r.bioText.toLowerCase().includes(q)
+    return recipients.filter(
+      (r) =>
+        r.email.toLowerCase().includes(q) ||
+        r.name.toLowerCase().includes(q) ||
+        r.bioText.toLowerCase().includes(q),
     );
-  });
+  }, [recipients, search]);
+
+  const missingBioCount = useMemo(
+    () => (composeMode === 'tailor' ? recipients.filter((r) => !r.bioText.trim()).length : 0),
+    [composeMode, recipients],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const pageRows = filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
   const handleAttachBioFile = async (recipientId: string, file?: File) => {
     if (!file) return;
@@ -47,10 +68,10 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
           <h3 className="text-sm font-semibold text-slate-800">
             Recipients ({recipients.length})
           </h3>
-          {composeMode === 'tailor' && recipients.some((r) => !r.bioText.trim()) && (
+          {missingBioCount > 0 && (
             <span className="inline-flex items-center gap-1 text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
               <AlertCircle className="w-3 h-3" />
-              {recipients.filter((r) => !r.bioText.trim()).length} missing bio/resume
+              {missingBioCount} missing bio/resume
             </span>
           )}
         </div>
@@ -61,11 +82,37 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(0);
+              }}
               placeholder="Search recipients..."
               className="pl-8 pr-3 py-1 text-xs border border-slate-300 rounded-lg bg-white outline-none focus:ring-1 focus:ring-brand-500"
             />
           </div>
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1 text-[11px] text-slate-600">
+              <button
+                type="button"
+                disabled={safePage === 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                className="p-1 rounded border border-slate-200 bg-white disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span>
+                {safePage + 1}/{totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages - 1}
+                onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                className="p-1 rounded border border-slate-200 bg-white disabled:opacity-40"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {recipients.length > 0 && (
             <button
               type="button"
@@ -96,13 +143,14 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map((r, i) => {
+              {pageRows.map((r, i) => {
+                const rowNumber = safePage * PAGE_SIZE + i + 1;
                 const emailOk = isValidEmail(r.email);
                 const isEditingBio = editingBioId === r.id;
                 return (
                   <React.Fragment key={r.id}>
                     <tr className="hover:bg-slate-50/80">
-                      <td className="py-2 px-3 text-slate-400">{i + 1}</td>
+                      <td className="py-2 px-3 text-slate-400">{rowNumber}</td>
                       <td className="py-2 px-3">
                         <input
                           type="text"

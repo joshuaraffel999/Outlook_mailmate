@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mail, Settings as SettingsIcon, LayoutList } from 'lucide-react';
 import type { Campaign, LiveRunnerSnapshot, OutlookAccount } from '../shared/types';
 import { db, deleteCampaignCascade, duplicateCampaign } from '../shared/db';
@@ -15,6 +15,28 @@ type RouteView =
   | { name: 'monitor'; campaignId: string }
   | { name: 'settings' };
 
+function accountsSignature(list: OutlookAccount[]): string {
+  return list.map((a) => `${a.accountKey}:${a.status}:${a.updatedAt}:${a.dailySentCount}`).join('|');
+}
+
+function campaignsSignature(list: Campaign[]): string {
+  return list
+    .map(
+      (c) =>
+        `${c.id}:${c.status}:${c.updatedAt}:${c.stats.sent}:${c.stats.failed}:${c.stats.pending}:${c.stats.total}`,
+    )
+    .join('|');
+}
+
+function runnersSignature(list: LiveRunnerSnapshot[]): string {
+  return list
+    .map(
+      (r) =>
+        `${r.campaignId}:${r.status}:${r.currentPhase}:${r.sent}:${r.failed}:${r.nextSendAt ?? 0}`,
+    )
+    .join('|');
+}
+
 export const App: React.FC = () => {
   const [view, setView] = useState<RouteView>({ name: 'list' });
   const [accounts, setAccounts] = useState<OutlookAccount[]>([]);
@@ -23,13 +45,28 @@ export const App: React.FC = () => {
   const [selectedAccountKey, setSelectedAccountKey] = useState<string>('ALL');
   const [refreshingAccounts, setRefreshingAccounts] = useState(false);
 
-  const loadLocalData = useCallback(async () => {
+  const inFlightRef = useRef(false);
+  const accSigRef = useRef('');
+  const cmpSigRef = useRef('');
+  const runSigRef = useRef('');
+
+  const loadLocalData = useCallback(async (force = false) => {
     const [accs, cmps] = await Promise.all([
       db.accounts.orderBy('updatedAt').reverse().toArray(),
       db.campaigns.orderBy('updatedAt').reverse().toArray(),
     ]);
-    setAccounts(accs);
-    setCampaigns(cmps);
+
+    const nextAccSig = accountsSignature(accs);
+    if (force || nextAccSig !== accSigRef.current) {
+      accSigRef.current = nextAccSig;
+      setAccounts(accs);
+    }
+
+    const nextCmpSig = campaignsSignature(cmps);
+    if (force || nextCmpSig !== cmpSigRef.current) {
+      cmpSigRef.current = nextCmpSig;
+      setCampaigns(cmps);
+    }
   }, []);
 
   const refreshAccounts = useCallback(async () => {
@@ -37,31 +74,40 @@ export const App: React.FC = () => {
     try {
       const res = await bgApi.discoverAccounts();
       if (res.ok && res.accounts) {
+        accSigRef.current = accountsSignature(res.accounts);
         setAccounts(res.accounts);
       } else {
-        await loadLocalData();
+        await loadLocalData(true);
       }
     } catch {
-      await loadLocalData();
+      await loadLocalData(true);
     } finally {
       setRefreshingAccounts(false);
     }
   }, [loadLocalData]);
 
   const pollStatus = useCallback(async () => {
+    if (inFlightRef.current || document.hidden) return;
+    inFlightRef.current = true;
     try {
       const res = await bgApi.getLiveStatus();
       if (res.ok && res.runners) {
-        setRunners(res.runners);
+        const nextRunSig = runnersSignature(res.runners);
+        if (nextRunSig !== runSigRef.current) {
+          runSigRef.current = nextRunSig;
+          setRunners(res.runners);
+        }
       }
+      await loadLocalData(false);
     } catch {
       // Background might be initializing
+    } finally {
+      inFlightRef.current = false;
     }
-    await loadLocalData();
   }, [loadLocalData]);
 
+  // Initial deep-link routing & one-time discovery
   useEffect(() => {
-    // Support deep link hash from Popup (e.g. #monitor/cmp_123 or #settings)
     const hash = window.location.hash.replace(/^#/, '');
     if (hash === 'settings') setView({ name: 'settings' });
     else if (hash.startsWith('monitor/')) {
@@ -72,9 +118,14 @@ export const App: React.FC = () => {
 
     void refreshAccounts();
     void pollStatus();
-    const timer = setInterval(() => void pollStatus(), 2500);
-    return () => clearInterval(timer);
   }, [refreshAccounts, pollStatus]);
+
+  // Only poll when on Campaign List or Live Monitor (never interrupt CampaignWizard or Settings!)
+  useEffect(() => {
+    if (view.name === 'wizard' || view.name === 'settings') return;
+    const timer = setInterval(() => void pollStatus(), 3000);
+    return () => clearInterval(timer);
+  }, [view.name, pollStatus]);
 
   const handleStartOrResume = async (campaign: Campaign) => {
     if (campaign.status === 'paused') {
@@ -94,13 +145,13 @@ export const App: React.FC = () => {
   const handleDuplicate = async (campaignId: string) => {
     const targetAcc = selectedAccountKey !== 'ALL' ? selectedAccountKey : undefined;
     await duplicateCampaign(campaignId, targetAcc);
-    await loadLocalData();
+    await loadLocalData(true);
   };
 
   const handleDelete = async (campaignId: string) => {
     if (!window.confirm('Delete this campaign and all its recipients & logs?')) return;
     await deleteCampaignCascade(campaignId);
-    await loadLocalData();
+    await loadLocalData(true);
   };
 
   const handleReopenTab = async (accountKey: string, dedicatedWindow = false) => {
@@ -194,7 +245,7 @@ export const App: React.FC = () => {
             defaultAccountKey={selectedAccountKey}
             onBack={() => {
               setView({ name: 'list' });
-              void loadLocalData();
+              void loadLocalData(true);
             }}
             onLaunched={(id) => {
               setView({ name: 'monitor', campaignId: id });
@@ -210,13 +261,13 @@ export const App: React.FC = () => {
             runners={runners}
             onBack={() => {
               setView({ name: 'list' });
-              void loadLocalData();
+              void loadLocalData(true);
             }}
           />
         )}
 
         {view.name === 'settings' && (
-          <Settings accounts={accounts} onAccountsChanged={() => void loadLocalData()} />
+          <Settings accounts={accounts} onAccountsChanged={() => void loadLocalData(true)} />
         )}
       </main>
     </div>
