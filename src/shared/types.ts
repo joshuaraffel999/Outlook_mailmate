@@ -16,7 +16,51 @@ export type IntervalPresetId = 'safe' | 'balanced' | 'fast' | 'custom';
 
 export type TailorStatus = 'none' | 'generating' | 'ready' | 'error';
 
+export type GitHubStatus = 'none' | 'fetching' | 'ready' | 'error';
+
 export type SendStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'skipped';
+
+export interface GitHubRepoSummary {
+  name: string;
+  fullName: string;
+  url: string;
+  description: string;
+  language: string;
+  topics: string[];
+  stars: number;
+  updatedAt: string;
+  isFork: boolean;
+  readmeExcerpt?: string;
+  /** Whether AI tailoring should include this repository (default true) */
+  selected: boolean;
+}
+
+export interface GitHubEnrichment {
+  username: string;
+  profileUrl: string;
+  targetType: 'profile' | 'repo';
+  name: string;
+  bio: string;
+  company: string;
+  location: string;
+  publicRepos: number;
+  followers: number;
+  repos: GitHubRepoSummary[];
+  fetchedAt: number;
+}
+
+export interface GitHubInspectOptions {
+  enabled: boolean;
+  maxRepos: number;
+  includeReadme: boolean;
+  skipForks: boolean;
+}
+
+export interface GitHubRateLimitInfo {
+  remaining: number;
+  limit: number;
+  resetAt: number;
+}
 
 export interface SenderProfile {
   name: string;
@@ -69,6 +113,8 @@ export interface TailorConfig {
   additionalPrompt?: string;
   /** When true, run AI tailoring even if a recipient has no bio/resume */
   tailorWithoutBio?: boolean;
+  /** GitHub repository inspection configuration for AI Tailor Mode */
+  githubOptions?: GitHubInspectOptions;
   modelOverride?: string;
   executionMode: TailorExecutionMode;
 }
@@ -95,7 +141,10 @@ export interface CampaignStats {
 
 export interface Campaign {
   id: string;
+  /** Primary Outlook accountKey (backward compatible) */
   accountKey: string;
+  /** Optional multi-account sender pool (when length > 1, distributes recipients round-robin concurrently) */
+  accountKeys?: string[];
   name: string;
   status: CampaignStatus;
   createdAt: number;
@@ -118,6 +167,11 @@ export interface Recipient {
   name: string;
   bioText: string;
   sourceFileName?: string;
+  /** Optional GitHub profile or repository URL for AI inspection */
+  githubUrl?: string;
+  githubStatus?: GitHubStatus;
+  githubError?: string;
+  githubData?: GitHubEnrichment;
   customFields: Record<string, string>;
   /** Optional one-off prompt override for tailoring this specific recipient */
   customPrompt?: string;
@@ -152,10 +206,17 @@ export interface AIConfig {
 
 export interface AppBehaviorConfig {
   notificationsEnabled: boolean;
+  /** Max concurrent Outlook accounts sending simultaneously (default 10) */
+  maxConcurrentAccounts?: number;
+}
+
+export interface GitHubSettings {
+  personalAccessToken: string;
 }
 
 export interface AppSettings {
   ai: AIConfig;
+  github?: GitHubSettings;
   behavior: AppBehaviorConfig;
   defaultSchedule: ScheduleConfig;
   savedTailorPrompts?: SavedTailorPrompt[];
@@ -214,14 +275,19 @@ export interface ContentSendResult {
 
 export type RuntimeRequest =
   | { type: 'DISCOVER_ACCOUNTS' }
+  | { type: 'CREATE_OUTLOOK_CONTAINER'; name?: string; origin?: string }
   | { type: 'GET_LIVE_STATUS' }
   | { type: 'START_CAMPAIGN'; campaignId: string }
   | { type: 'PAUSE_CAMPAIGN'; campaignId: string }
+  | { type: 'PAUSE_ALL_CAMPAIGNS' }
   | { type: 'RESUME_CAMPAIGN'; campaignId: string }
   | { type: 'STOP_CAMPAIGN'; campaignId: string }
   | { type: 'RETRY_FAILED'; campaignId: string }
   | { type: 'REOPEN_ACCOUNT_TAB'; accountKey: string; dedicatedWindow?: boolean }
   | { type: 'TEST_BACKGROUND_DRAFT'; accountKey: string }
+  | { type: 'GITHUB_INSPECT_ONE'; campaignId: string; recipientId: string }
+  | { type: 'GITHUB_INSPECT_ALL'; campaignId: string; onlyPending?: boolean }
+  | { type: 'GITHUB_CANCEL_BATCH'; campaignId: string }
   | { type: 'XPIKI_LIST_MODELS'; baseUrl?: string; apiKey?: string }
   | { type: 'XPIKI_TEST_CONNECTION'; baseUrl?: string; apiKey?: string; model?: string }
   | {

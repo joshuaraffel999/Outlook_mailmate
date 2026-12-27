@@ -1,4 +1,5 @@
 import Papa from 'papaparse';
+import { extractGitHubUrlFromText, parseGitHubUrl } from '../../background/githubClient';
 import {
   isValidEmail,
   normalizeEmail,
@@ -21,6 +22,7 @@ export type QuickPasteColumnRole =
   | 'email'
   | 'name'
   | 'bio'
+  | 'github'
   | 'location'
   | 'custom'
   | 'ignore';
@@ -198,6 +200,7 @@ export function detectTableColumns(
   const stats = Array.from({ length: maxCols }, (_, idx) => {
     const vals = tableRows.map((r) => r[idx] ?? '').filter((v) => v.length > 0);
     const emailHits = vals.filter((v) => extractCleanEmail(v, true) !== null).length;
+    const githubHits = vals.filter((v) => parseGitHubUrl(v) !== null).length;
     const locationHits = vals.filter((v) => isLocationLike(v)).length;
     const avgLen = vals.length > 0 ? vals.reduce((s, v) => s + v.length, 0) / vals.length : 0;
     const maxLen = vals.reduce((m, v) => Math.max(m, v.length), 0);
@@ -208,6 +211,7 @@ export function detectTableColumns(
       vals,
       nonEmptyCount: vals.length,
       emailHits,
+      githubHits,
       locationHits,
       avgLen,
       maxLen,
@@ -224,11 +228,35 @@ export function detectTableColumns(
     }
   }
 
+  // 1b. Identify GitHub URL column (header match or >=40% values are valid github.com URLs)
+  let githubCol = -1;
+  for (const s of stats) {
+    if (s.idx === emailCol || s.nonEmptyCount === 0) continue;
+    if (/github|repo/i.test(s.header)) {
+      githubCol = s.idx;
+      break;
+    }
+  }
+  if (githubCol === -1) {
+    const ghCandidates = stats
+      .filter(
+        (s) =>
+          s.idx !== emailCol &&
+          s.nonEmptyCount > 0 &&
+          s.githubHits > 0 &&
+          s.githubHits / s.nonEmptyCount >= 0.4,
+      )
+      .sort((a, b) => b.githubHits - a.githubHits);
+    if (ghCandidates.length > 0) {
+      githubCol = ghCandidates[0].idx;
+    }
+  }
+
   // 2. Identify Name column
   let nameCol = -1;
   // First try header match
   for (const s of stats) {
-    if (s.idx === emailCol || s.nonEmptyCount === 0) continue;
+    if (s.idx === emailCol || s.idx === githubCol || s.nonEmptyCount === 0) continue;
     if (/^(full[\s_-]*)?name$|^contact$|^person$|^recipient$/i.test(s.header)) {
       nameCol = s.idx;
       break;
@@ -239,6 +267,7 @@ export function detectTableColumns(
     const candidates = stats.filter(
       (s) =>
         s.idx !== emailCol &&
+        s.idx !== githubCol &&
         s.nonEmptyCount > 0 &&
         s.avgLen <= 35 &&
         s.locationHits / s.nonEmptyCount < 0.65,
@@ -249,10 +278,11 @@ export function detectTableColumns(
     }
   }
 
-  // 3. Identify Location column (if distinct from name & email)
+  // 3. Identify Location column (if distinct from name, email, github)
   let locationCol = -1;
   for (const s of stats) {
-    if (s.idx === emailCol || s.idx === nameCol || s.nonEmptyCount === 0) continue;
+    if (s.idx === emailCol || s.idx === nameCol || s.idx === githubCol || s.nonEmptyCount === 0)
+      continue;
     if (/^(location|city|state|region|country|address)$/i.test(s.header)) {
       locationCol = s.idx;
       break;
@@ -263,12 +293,12 @@ export function detectTableColumns(
       (s) =>
         s.idx !== emailCol &&
         s.idx !== nameCol &&
+        s.idx !== githubCol &&
         s.nonEmptyCount > 0 &&
         s.locationHits / s.nonEmptyCount >= 0.45 &&
         s.avgLen <= 40,
     );
     if (locCandidates.length > 0) {
-      // Only label as location if there's another descriptive column OR clearly location-formatted
       locationCol = locCandidates[0].idx;
     }
   }
@@ -279,6 +309,7 @@ export function detectTableColumns(
     if (
       s.idx === emailCol ||
       s.idx === nameCol ||
+      s.idx === githubCol ||
       s.idx === locationCol ||
       s.nonEmptyCount === 0
     ) {
@@ -295,6 +326,7 @@ export function detectTableColumns(
         (s) =>
           s.idx !== emailCol &&
           s.idx !== nameCol &&
+          s.idx !== githubCol &&
           s.idx !== locationCol &&
           s.nonEmptyCount > 0,
       )
@@ -315,6 +347,10 @@ export function detectTableColumns(
     } else if (s.idx === emailCol) {
       role = 'email';
       label = s.header || 'Email';
+    } else if (s.idx === githubCol) {
+      role = 'github';
+      label = s.header || 'GitHub URL';
+      customKey = 'github';
     } else if (s.idx === nameCol) {
       role = 'name';
       label = s.header || 'Name';
@@ -350,6 +386,7 @@ export function buildContactsFromTable(
   const emailCols = columns.filter((c) => c.role === 'email');
   const nameCols = columns.filter((c) => c.role === 'name');
   const bioCols = columns.filter((c) => c.role === 'bio');
+  const githubCols = columns.filter((c) => c.role === 'github');
   const customCols = columns.filter((c) => c.role === 'location' || c.role === 'custom');
 
   const contacts: ExtractedContact[] = [];
@@ -366,7 +403,6 @@ export function buildContactsFromTable(
         break;
       }
     }
-    // Fallback: scan any cell in this row if the chosen email column missed it
     if (!email) {
       for (const cell of row) {
         const candidate = extractCleanEmail(cell);
@@ -392,6 +428,18 @@ export function buildContactsFromTable(
       .filter(Boolean)
       .join('\n');
 
+    let githubUrl: string | undefined;
+    for (const gc of githubCols) {
+      const rawGh = (row[gc.index] ?? '').trim();
+      if (rawGh) {
+        githubUrl = parseGitHubUrl(rawGh)?.normalizedUrl || rawGh;
+        break;
+      }
+    }
+    if (!githubUrl && bioText) {
+      githubUrl = extractGitHubUrlFromText(bioText) || undefined;
+    }
+
     const customFields: Record<string, string> = {};
     for (const cc of customCols) {
       const val = (row[cc.index] ?? '').trim();
@@ -404,6 +452,7 @@ export function buildContactsFromTable(
       email,
       name,
       bioText,
+      ...(githubUrl ? { githubUrl } : {}),
       customFields,
     });
   }

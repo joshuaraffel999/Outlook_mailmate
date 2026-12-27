@@ -57,7 +57,10 @@ export const CampaignList: React.FC<CampaignListProps> = ({
   const visible =
     selectedAccountKey === 'ALL'
       ? campaigns
-      : campaigns.filter((c) => c.accountKey === selectedAccountKey);
+      : campaigns.filter((c) => {
+          if (c.accountKey === selectedAccountKey) return true;
+          return Array.isArray(c.accountKeys) && c.accountKeys.includes(selectedAccountKey);
+        });
 
   return (
     <div className="space-y-4">
@@ -133,10 +136,16 @@ export const CampaignList: React.FC<CampaignListProps> = ({
 
                     <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
                       <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                        Account:{' '}
-                        {acc
-                          ? `[${acc.containerName}] ${acc.email}`
-                          : c.accountKey || 'Unassigned'}
+                        {Array.isArray(c.accountKeys) && c.accountKeys.length > 1 ? (
+                          <>Account Pool ({c.accountKeys.length} Outlook accounts)</>
+                        ) : (
+                          <>
+                            Account:{' '}
+                            {acc
+                              ? `[${acc.containerName}] ${acc.email}`
+                              : c.accountKey || 'Unassigned'}
+                          </>
+                        )}
                       </span>
                       <span className="inline-flex items-center gap-1">
                         {c.composeMode === 'tailor' ? (

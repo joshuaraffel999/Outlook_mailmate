@@ -4,14 +4,16 @@ import {
   FileText,
   Paperclip,
   Search,
-  AlertCircle,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
 } from 'lucide-react';
 import type { ComposeMode, Recipient } from '../../shared/types';
 import { extractDocumentText, isValidEmail } from '../../shared/parsers';
 
 const PAGE_SIZE = 50;
+
+type RecipientFilter = 'all' | 'has_github' | 'missing_bio';
 
 interface RecipientTableProps {
   recipients: Recipient[];
@@ -29,24 +31,26 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
   onClearAll,
 }) => {
   const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<RecipientFilter>('all');
   const [page, setPage] = useState(0);
   const [editingBioId, setEditingBioId] = useState<string | null>(null);
 
+  const isTailor = composeMode === 'tailor';
+
   const filtered = useMemo(() => {
-    if (!search.trim()) return recipients;
-    const q = search.toLowerCase();
-    return recipients.filter(
-      (r) =>
+    const q = search.trim().toLowerCase();
+    return recipients.filter((r) => {
+      if (isTailor && filter === 'has_github' && !r.githubUrl?.trim()) return false;
+      if (isTailor && filter === 'missing_bio' && r.bioText.trim()) return false;
+      if (!q) return true;
+      return (
         r.email.toLowerCase().includes(q) ||
         r.name.toLowerCase().includes(q) ||
-        r.bioText.toLowerCase().includes(q),
-    );
-  }, [recipients, search]);
-
-  const missingBioCount = useMemo(
-    () => (composeMode === 'tailor' ? recipients.filter((r) => !r.bioText.trim()).length : 0),
-    [composeMode, recipients],
-  );
+        r.bioText.toLowerCase().includes(q) ||
+        (r.githubUrl ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [recipients, search, filter, isTailor]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -61,18 +65,43 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
     });
   };
 
+  const colSpan = isTailor ? 7 : 6;
+
   return (
     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
       <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold text-slate-800">
-            Recipients ({recipients.length})
+            Recipients ({filtered.length}
+            {filtered.length !== recipients.length ? ` / ${recipients.length}` : ''})
           </h3>
-          {missingBioCount > 0 && (
-            <span className="inline-flex items-center gap-1 text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-              <AlertCircle className="w-3 h-3" />
-              {missingBioCount} missing bio/resume
-            </span>
+
+          {isTailor && recipients.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'has_github', label: 'Has GitHub' },
+                  { id: 'missing_bio', label: 'Missing Bio' },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => {
+                    setFilter(pill.id);
+                    setPage(0);
+                  }}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition ${
+                    filter === pill.id
+                      ? 'bg-brand-600 text-white border-brand-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
           )}
         </div>
 
@@ -127,16 +156,17 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
 
       {recipients.length === 0 ? (
         <div className="p-8 text-center text-sm text-slate-500">
-          No recipients yet. Import an Excel/CSV file, drop resumes, or add contacts above.
+          No recipients yet. Import an Excel/CSV file, drop resumes, or quick-paste contacts above.
         </div>
       ) : (
-        <div className="overflow-x-auto max-h-[380px]">
+        <div className="overflow-x-auto max-h-[420px]">
           <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-slate-600">
+            <thead className="bg-slate-50 sticky top-0 z-10 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="py-2 px-3 w-10">#</th>
                 <th className="py-2 px-3">Email</th>
                 <th className="py-2 px-3">Name</th>
+                {isTailor && <th className="py-2 px-3 min-w-[190px]">GitHub URL</th>}
                 <th className="py-2 px-3">Bio / Resume</th>
                 <th className="py-2 px-3 w-24">Status</th>
                 <th className="py-2 px-3 w-12"></th>
@@ -147,6 +177,12 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
                 const rowNumber = safePage * PAGE_SIZE + i + 1;
                 const emailOk = isValidEmail(r.email);
                 const isEditingBio = editingBioId === r.id;
+                const normalizedLink = r.githubUrl?.trim()
+                  ? /^https?:\/\//i.test(r.githubUrl.trim())
+                    ? r.githubUrl.trim()
+                    : `https://${r.githubUrl.trim()}`
+                  : '';
+
                 return (
                   <React.Fragment key={r.id}>
                     <tr className="hover:bg-slate-50/80">
@@ -172,18 +208,49 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
                           className="w-full bg-transparent border border-transparent hover:border-slate-200 focus:border-brand-500 focus:bg-white rounded px-2 py-1 outline-none"
                         />
                       </td>
+                      {isTailor && (
+                        <td className="py-2 px-3">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={r.githubUrl ?? ''}
+                              onChange={(e) =>
+                                onUpdate(r.id, {
+                                  githubUrl: e.target.value,
+                                  githubStatus: 'none',
+                                  githubData: undefined,
+                                  githubError: undefined,
+                                })
+                              }
+                              placeholder="https://github.com/username"
+                              className="flex-1 min-w-[140px] bg-transparent border border-transparent hover:border-slate-200 focus:border-brand-500 focus:bg-white rounded px-1.5 py-1 text-[11px] font-mono outline-none"
+                            />
+                            {normalizedLink && (
+                              <a
+                                href={normalizedLink}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-slate-400 hover:text-brand-600 p-0.5 shrink-0"
+                                title="Open GitHub link"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            )}
+                          </div>
+                        </td>
+                      )}
                       <td className="py-2 px-3">
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setEditingBioId(isEditingBio ? null : r.id)}
-                            className="inline-flex items-center gap-1 text-left max-w-[260px] truncate text-slate-600 hover:text-brand-700"
+                            className="inline-flex items-center gap-1 text-left max-w-[240px] truncate text-slate-600 hover:text-brand-700"
                           >
                             <FileText className="w-3.5 h-3.5 shrink-0 text-slate-400" />
                             {r.bioText.trim() ? (
                               <span className="truncate">
                                 {r.sourceFileName ? `[${r.sourceFileName}] ` : ''}
-                                {r.bioText.slice(0, 70)}
+                                {r.bioText.slice(0, 65)}
                               </span>
                             ) : (
                               <span className="text-slate-400 italic">Add bio/resume...</span>
@@ -234,7 +301,7 @@ export const RecipientTable: React.FC<RecipientTableProps> = ({
                     </tr>
                     {isEditingBio && (
                       <tr className="bg-slate-50">
-                        <td colSpan={6} className="p-3">
+                        <td colSpan={colSpan} className="p-3">
                           <div className="space-y-2">
                             <div className="flex items-center justify-between">
                               <span className="text-xs font-medium text-slate-700">

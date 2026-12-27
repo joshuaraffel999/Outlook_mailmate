@@ -209,6 +209,7 @@ describe('multi-format parsers', () => {
       emailColumn: 'Email Address',
       nameColumn: 'Full Name',
       bioColumn: 'Bio',
+      githubColumn: '',
     });
     const contacts = mapSpreadsheetToContacts(sheet, sheet.suggestedMapping);
     expect(contacts).toHaveLength(1);

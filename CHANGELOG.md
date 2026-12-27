@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.2.0 (2026-12-27)
+
+### Added
+- **GitHub URL Support & Prompt-Driven Repository Scanning (Tailor Mode)**:
+  - Accepts recipient GitHub profile or repository URLs across Quick Paste (auto-detected `GitHub URL` column), Excel/CSV column mapper, Manual Add, Resume/Doc extraction, and inline editable `GitHub URL` column in Stage 2 — with zero upfront scanning clutter.
+  - Passes each recipient's `GitHub URL` into the AI prompt and lazily fetches public repositories + README highlights via the GitHub REST API **only when your Additional Prompt (or per-recipient note) asks to scan GitHub/repos** (plus a one-click **`+ Scan GitHub Repos`** quick chip, toggle for web-browsing models, and optional GitHub Personal Access Token in Settings for 5,000 req/hr).
+- **Expanded N-Account Concurrency (3, 5, 10+ Simultaneous Outlook Accounts)**:
+  - Disambiguated multi-tab account discovery per `tabId` so unhydrated background tabs never overwrite each other.
+  - Added 1-click **`+ New Container`** button in the top Account Bar to create isolated Firefox Multi-Account Containers with Outlook Mail immediately, plus **`Pause All (N)`** for active multi-account queues.
+  - Added **Multi-Account Sender Pools** in Step 1 (assign 1 or N Outlook accounts to a single campaign for concurrent atomic round-robin sending) and a configurable **Max Concurrent Outlook Accounts** slider (1–20, default 10) in Settings.
+
 ## v1.1.0 (2026-12-27)
 
 ### Added

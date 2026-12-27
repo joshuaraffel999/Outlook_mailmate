@@ -181,6 +181,22 @@ export interface TailorPromptBuildInput {
   sender?: Partial<SenderProfile>;
 }
 
+const GITHUB_SCAN_INTENT_RE =
+  /\b(github|repo|repos|repository|repositories|readme|codebase|commit|commits|open[\s-]?source\s+project)\b/i;
+
+/**
+ * Returns true when the user's Additional Prompt (or per-recipient prompt) asks the AI
+ * to inspect, scan, or reference the recipient's GitHub repositories.
+ */
+export function promptRequestsGitHubScan(
+  additionalPrompt?: string,
+  recipientPrompt?: string,
+): boolean {
+  const combined = `${additionalPrompt ?? ''} ${recipientPrompt ?? ''}`.trim();
+  if (!combined) return false;
+  return GITHUB_SCAN_INTENT_RE.test(combined);
+}
+
 /**
  * Builds the exact system & user prompts sent to XPIKI.
  * Exported as a pure function so both the UI "Preview Prompt" drawer and tests use the exact same output.
@@ -211,6 +227,43 @@ export function buildTailorPrompts(input: TailorPromptBuildInput): {
     .map(([k, v]) => `- ${k}: ${v}`)
     .join('\n');
 
+  // Build structured GitHub repository digest only when fetched (triggered by Additional Prompt)
+  const includeGitHubRepoAnalysis =
+    Boolean(recipient.githubData) &&
+    promptRequestsGitHubScan(additionalPrompt, recipientPrompt);
+  let githubSection = '';
+  if (includeGitHubRepoAnalysis && recipient.githubData) {
+    const gh = recipient.githubData;
+    const selectedRepos = gh.repos.filter((r) => r.selected !== false);
+    const repoBlocks = selectedRepos.map((r) => {
+      const meta = [r.language, r.stars > 0 ? `${r.stars} stars` : '', r.topics.length ? `topics: ${r.topics.join(', ')}` : '']
+        .filter(Boolean)
+        .join(' | ');
+      const lines = [
+        `- ${r.name}${meta ? ` (${meta})` : ''}`,
+        r.description ? `  Description: ${r.description}` : '',
+        r.readmeExcerpt ? `  README Highlight: ${r.readmeExcerpt}` : '',
+      ].filter(Boolean);
+      return lines.join('\n');
+    });
+
+    const headerBits = [
+      `GitHub Username: @${gh.username} (${gh.profileUrl})`,
+      gh.bio ? `GitHub Bio: ${gh.bio}` : '',
+      gh.company ? `GitHub Company: ${gh.company}` : '',
+      gh.location ? `GitHub Location: ${gh.location}` : '',
+      `Public Repos: ${gh.publicRepos} | Followers: ${gh.followers}`,
+    ].filter(Boolean);
+
+    githubSection = [
+      '\n=== GITHUB REPOSITORY ANALYSIS ===',
+      ...headerBits,
+      repoBlocks.length > 0 ? `Inspected Repositories:\n${repoBlocks.join('\n')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
   const senderSummary = sender
     ? [
         sender.name && `Name: ${sender.name}`,
@@ -228,12 +281,12 @@ export function buildTailorPrompts(input: TailorPromptBuildInput): {
 
   const systemPrompt = [
     'You are an expert email copywriter.',
-    'Tailor the provided Master Email specifically for the recipient using their bio/resume and profile.',
-    'Keep the core intent, offer, and call-to-action from the Master Email intact, while naturally weaving in genuine, specific references from the recipient bio/resume when available.',
+    'Tailor the provided Master Email specifically for the recipient using their bio/resume, GitHub repositories, and profile.',
+    'Keep the core intent, offer, and call-to-action from the Master Email intact, while naturally weaving in genuine, specific references from their bio/resume and inspected GitHub repositories when available.',
     hasCustomDirective
       ? 'CRITICAL: Strictly follow every requirement in the user\'s "ADDITIONAL PROMPT FROM USER" and "RECIPIENT-SPECIFIC INSTRUCTIONS" sections — they take top priority over generic style defaults.'
       : '',
-    'Do NOT fabricate facts not present in the recipient bio, Master Email, or user prompt.',
+    'Do NOT fabricate facts or repositories not present in the recipient bio, GitHub analysis, Master Email, or user prompt.',
     'Return ONLY a valid JSON object with exactly two string keys: "subject" and "body".',
     'The "body" must be plain email text with normal line breaks (no markdown bold/asterisks, no code fences).',
   ]
@@ -255,8 +308,10 @@ export function buildTailorPrompts(input: TailorPromptBuildInput): {
     '\n=== RECIPIENT PROFILE ===',
     `Name: ${recipient.name || '(Unknown)'}`,
     `Email: ${recipient.email || '(Unknown)'}`,
+    recipient.githubUrl?.trim() ? `GitHub URL: ${recipient.githubUrl.trim()}` : '',
     customLines ? `Additional Fields:\n${customLines}` : '',
     truncatedBio ? `Bio / Resume:\n${truncatedBio}` : 'Bio / Resume: (None provided)',
+    githubSection,
     '\nRespond strictly with JSON: {"subject": "...", "body": "..."}',
   ]
     .filter(Boolean)
@@ -309,9 +364,12 @@ export async function tailorEmailWithXpiki(params: {
     },
   );
 
-  // Fast template fallback only when recipient has no bio/customFields AND no additional prompt / override is active
+  // Fast template fallback only when recipient has no bio, customFields, or GitHub repos AND no explicit prompt/override
   const bio = (recipient.bioText ?? '').trim();
-  const hasRecipientInfo = Boolean(bio || Object.keys(recipient.customFields ?? {}).length > 0);
+  const hasGitHubContext = Boolean(recipient.githubData && recipient.githubData.repos.some((r) => r.selected !== false));
+  const hasRecipientInfo = Boolean(
+    bio || hasGitHubContext || Object.keys(recipient.customFields ?? {}).length > 0,
+  );
   const hasExplicitPrompt = Boolean(additionalPrompt.trim() || effectiveRecipientPrompt);
   if (!hasRecipientInfo && !hasExplicitPrompt && !tailorWithoutBio) {
     return {

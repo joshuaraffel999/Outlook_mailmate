@@ -1,5 +1,7 @@
 import browser from 'webextension-polyfill';
 import type {
+  GitHubEnrichment,
+  GitHubRateLimitInfo,
   LiveRunnerSnapshot,
   OutlookAccount,
   RuntimeRequest,
@@ -14,6 +16,13 @@ export const bgApi = {
   discoverAccounts: () =>
     sendBg<{ ok: boolean; accounts: OutlookAccount[]; error?: string }>({
       type: 'DISCOVER_ACCOUNTS',
+    }),
+
+  createOutlookContainer: (name?: string, origin?: string) =>
+    sendBg<{ ok: boolean; containerName?: string; tabId?: number; error?: string }>({
+      type: 'CREATE_OUTLOOK_CONTAINER',
+      name,
+      origin,
     }),
 
   getLiveStatus: () =>
@@ -31,6 +40,11 @@ export const bgApi = {
     sendBg<{ ok: boolean; error?: string }>({
       type: 'PAUSE_CAMPAIGN',
       campaignId,
+    }),
+
+  pauseAllCampaigns: () =>
+    sendBg<{ ok: boolean; pausedCount: number }>({
+      type: 'PAUSE_ALL_CAMPAIGNS',
     }),
 
   resumeCampaign: (campaignId: string) =>
@@ -62,6 +76,38 @@ export const bgApi = {
     sendBg<{ ok: boolean; message?: string; error?: string }>({
       type: 'TEST_BACKGROUND_DRAFT',
       accountKey,
+    }),
+
+  inspectGitHubOne: (campaignId: string, recipientId: string) =>
+    sendBg<{
+      ok: boolean;
+      data?: GitHubEnrichment;
+      rateLimit?: GitHubRateLimitInfo;
+      error?: string;
+    }>({
+      type: 'GITHUB_INSPECT_ONE',
+      campaignId,
+      recipientId,
+    }),
+
+  inspectGitHubAll: (campaignId: string, onlyPending = true) =>
+    sendBg<{
+      ok: boolean;
+      inspected: number;
+      failed: number;
+      cancelled?: boolean;
+      rateLimit?: GitHubRateLimitInfo;
+      error?: string;
+    }>({
+      type: 'GITHUB_INSPECT_ALL',
+      campaignId,
+      onlyPending,
+    }),
+
+  cancelGitHubBatch: (campaignId: string) =>
+    sendBg<{ ok: boolean }>({
+      type: 'GITHUB_CANCEL_BATCH',
+      campaignId,
     }),
 
   listXpikiModels: (baseUrl?: string, apiKey?: string) =>

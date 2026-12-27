@@ -1,23 +1,34 @@
 import browser from 'webextension-polyfill';
-import type { ContentSendResult, RuntimeRequest, SendEmailPayload } from '../shared/types';
+import type {
+  ContentSendResult,
+  GitHubEnrichment,
+  GitHubRateLimitInfo,
+  RuntimeRequest,
+  SendEmailPayload,
+} from '../shared/types';
 import { db } from '../shared/db';
 import { loadSettings } from '../shared/settings';
 import { plainTextToHtml } from '../shared/templateEngine';
 import {
+  createOutlookContainerAccount,
   discoverOutlookAccounts,
   reopenAccountTabInBackground,
   resolveAccountTabId,
 } from './accountRegistry';
 import { runnerManager } from './accountRunner';
+import { DEFAULT_GITHUB_OPTIONS, inspectGitHubTarget } from './githubClient';
 import {
   listXpikiModels,
   parseContactsWithXpiki,
+  promptRequestsGitHubScan,
   tailorEmailWithXpiki,
   testXpikiConnection,
 } from './xpikiClient';
 
-// Keepalive ports opened by Outlook content scripts during active campaigns
+// Keepalive ports opened by Outlook content scripts during active campaigns (supports N accounts)
 const activeKeepalivePorts = new Set<browser.Runtime.Port>();
+// Cancellation flags for batch GitHub inspection
+const cancelledGitHubBatches = new Set<string>();
 
 browser.runtime.onConnect.addListener((port) => {
   if (port.name !== 'outlook-keepalive') return;
@@ -70,10 +81,15 @@ async function openOrFocusDashboard(hash?: string): Promise<void> {
   await browser.tabs.create({ url: fullUrl, active: true });
 }
 
-async function handleTailorOne(
+async function handleInspectGitHubOne(
   campaignId: string,
   recipientId: string,
-): Promise<{ ok: boolean; subject?: string; body?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  data?: GitHubEnrichment;
+  rateLimit?: GitHubRateLimitInfo;
+  error?: string;
+}> {
   const [campaign, recipient, settings] = await Promise.all([
     db.campaigns.get(campaignId),
     db.recipients.get(recipientId),
@@ -82,7 +98,126 @@ async function handleTailorOne(
   if (!campaign || !recipient) {
     return { ok: false, error: 'Campaign or recipient not found.' };
   }
+  if (!recipient.githubUrl?.trim()) {
+    return { ok: false, error: 'Recipient does not have a GitHub URL.' };
+  }
+
+  const opts = { ...DEFAULT_GITHUB_OPTIONS, ...(campaign.tailorConfig.githubOptions ?? {}) };
+  await db.recipients.update(recipientId, {
+    githubStatus: 'fetching',
+    githubError: undefined,
+  });
+
+  try {
+    const res = await inspectGitHubTarget(
+      recipient.githubUrl,
+      opts,
+      settings.github?.personalAccessToken,
+    );
+    await db.recipients.update(recipientId, {
+      githubUrl: res.data.profileUrl,
+      githubData: res.data,
+      githubStatus: 'ready',
+      githubError: undefined,
+    });
+    return { ok: true, data: res.data, rateLimit: res.rateLimit };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    await db.recipients.update(recipientId, {
+      githubStatus: 'error',
+      githubError: error,
+    });
+    return { ok: false, error };
+  }
+}
+
+async function handleInspectGitHubAll(
+  campaignId: string,
+  onlyPending = true,
+): Promise<{
+  ok: boolean;
+  inspected: number;
+  failed: number;
+  cancelled?: boolean;
+  rateLimit?: GitHubRateLimitInfo;
+  error?: string;
+}> {
+  cancelledGitHubBatches.delete(campaignId);
+  const [campaign, recipients] = await Promise.all([
+    db.campaigns.get(campaignId),
+    db.recipients.where('campaignId').equals(campaignId).sortBy('orderIndex'),
+  ]);
+  if (!campaign) {
+    return { ok: false, inspected: 0, failed: 0, error: 'Campaign not found.' };
+  }
+
+  const targets = recipients.filter((r) => {
+    if (!r.githubUrl?.trim()) return false;
+    return onlyPending ? r.githubStatus !== 'ready' : true;
+  });
+
+  let inspected = 0;
+  let failed = 0;
+  let latestRateLimit: GitHubRateLimitInfo | undefined;
+  let cursor = 0;
+  const concurrency = 3;
+
+  const worker = async () => {
+    while (cursor < targets.length) {
+      if (cancelledGitHubBatches.has(campaignId)) break;
+      const rec = targets[cursor++];
+      const res = await handleInspectGitHubOne(campaignId, rec.id);
+      if (res.rateLimit) latestRateLimit = res.rateLimit;
+      if (res.ok) inspected++;
+      else {
+        failed++;
+        // Stop immediately on GitHub rate limit so we don't burn remaining requests
+        if (res.error?.toLowerCase().includes('rate limit')) {
+          cancelledGitHubBatches.add(campaignId);
+          break;
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
+  const cancelled = cancelledGitHubBatches.has(campaignId);
+  cancelledGitHubBatches.delete(campaignId);
+  return { ok: failed === 0, inspected, failed, cancelled, rateLimit: latestRateLimit };
+}
+
+async function handleTailorOne(
+  campaignId: string,
+  recipientId: string,
+): Promise<{ ok: boolean; subject?: string; body?: string; error?: string }> {
+  const [campaign, rawRecipient, settings] = await Promise.all([
+    db.campaigns.get(campaignId),
+    db.recipients.get(recipientId),
+    loadSettings(),
+  ]);
+  if (!campaign || !rawRecipient) {
+    return { ok: false, error: 'Campaign or recipient not found.' };
+  }
   const account = await db.accounts.get(campaign.accountKey);
+
+  // Lazy on-demand GitHub inspection ONLY when user's Additional Prompt (or recipient prompt) asks to scan GitHub/repos
+  let recipient = rawRecipient;
+  const ghOpts = { ...DEFAULT_GITHUB_OPTIONS, ...(campaign.tailorConfig.githubOptions ?? {}) };
+  const wantsGitHubScan = promptRequestsGitHubScan(
+    campaign.tailorConfig.additionalPrompt,
+    recipient.customPrompt,
+  );
+  if (
+    ghOpts.enabled &&
+    wantsGitHubScan &&
+    recipient.githubUrl?.trim() &&
+    recipient.githubStatus !== 'ready'
+  ) {
+    const ghRes = await handleInspectGitHubOne(campaignId, recipientId);
+    if (ghRes.ok && ghRes.data) {
+      recipient = { ...recipient, githubData: ghRes.data, githubStatus: 'ready' };
+    }
+  }
 
   await db.recipients.update(recipientId, { tailorStatus: 'generating', tailorError: undefined });
   try {
@@ -205,6 +340,9 @@ browser.runtime.onMessage.addListener((rawMsg: unknown) => {
         return { ok: true, accounts };
       }
 
+      case 'CREATE_OUTLOOK_CONTAINER':
+        return createOutlookContainerAccount(msg.name, msg.origin);
+
       case 'GET_LIVE_STATUS': {
         const runners = await runnerManager.getLiveSnapshots();
         return { ok: true, runners };
@@ -217,6 +355,9 @@ browser.runtime.onMessage.addListener((rawMsg: unknown) => {
       case 'PAUSE_CAMPAIGN':
         return runnerManager.pauseCampaign(msg.campaignId);
 
+      case 'PAUSE_ALL_CAMPAIGNS':
+        return runnerManager.pauseAllCampaigns();
+
       case 'STOP_CAMPAIGN':
         return runnerManager.stopCampaign(msg.campaignId);
 
@@ -228,6 +369,16 @@ browser.runtime.onMessage.addListener((rawMsg: unknown) => {
 
       case 'TEST_BACKGROUND_DRAFT':
         return handleTestBackgroundDraft(msg.accountKey);
+
+      case 'GITHUB_INSPECT_ONE':
+        return handleInspectGitHubOne(msg.campaignId, msg.recipientId);
+
+      case 'GITHUB_INSPECT_ALL':
+        return handleInspectGitHubAll(msg.campaignId, msg.onlyPending ?? true);
+
+      case 'GITHUB_CANCEL_BATCH':
+        cancelledGitHubBatches.add(msg.campaignId);
+        return { ok: true };
 
       case 'XPIKI_LIST_MODELS': {
         try {

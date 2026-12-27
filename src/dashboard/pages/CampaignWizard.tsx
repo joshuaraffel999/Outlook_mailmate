@@ -9,11 +9,18 @@ import {
   FileText,
   CheckCircle2,
   AlertCircle,
+  Users,
 } from 'lucide-react';
-import type { AppSettings, Campaign, OutlookAccount, Recipient } from '../../shared/types';
+import type {
+  AppSettings,
+  Campaign,
+  OutlookAccount,
+  Recipient,
+} from '../../shared/types';
 import { createId, db, recomputeCampaignStats } from '../../shared/db';
 import { loadSettings, saveSettings } from '../../shared/settings';
 import type { ExtractedContact } from '../../shared/parsers';
+import { DEFAULT_GITHUB_OPTIONS } from '../../background/githubClient';
 import { RecipientImporter } from '../components/RecipientImporter';
 import { RecipientTable } from '../components/RecipientTable';
 import { NormalComposer } from '../components/NormalComposer';
@@ -93,6 +100,7 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
       const fresh: Campaign = {
         id: createId('cmp'),
         accountKey: initialAccount,
+        accountKeys: initialAccount ? [initialAccount] : [],
         name: `Campaign ${new Date().toLocaleDateString()}`,
         status: 'draft',
         createdAt: now,
@@ -111,6 +119,7 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
           instructions: '',
           additionalPrompt: '',
           tailorWithoutBio: false,
+          githubOptions: { ...DEFAULT_GITHUB_OPTIONS },
           executionMode: 'review_first',
         },
         scheduleConfig: { ...s.defaultSchedule },
@@ -191,14 +200,22 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
 
     for (const c of contacts) {
       const emailLower = c.email.trim().toLowerCase();
-      // If email already exists and new contact has bioText, merge bio instead of duplicating
+      // If email already exists and new contact has bioText or githubUrl, merge cleanly instead of duplicating
       if (emailLower && existingEmails.has(emailLower)) {
         const match = recipients.find((r) => r.email.toLowerCase() === emailLower);
-        if (match && c.bioText && !match.bioText) {
-          await db.recipients.update(match.id, {
-            bioText: c.bioText,
-            sourceFileName: c.sourceFileName || match.sourceFileName,
-          });
+        if (match) {
+          const patch: Partial<Recipient> = {};
+          if (c.bioText && !match.bioText) {
+            patch.bioText = c.bioText;
+            patch.sourceFileName = c.sourceFileName || match.sourceFileName;
+          }
+          if (c.githubUrl && !match.githubUrl) {
+            patch.githubUrl = c.githubUrl;
+            patch.githubStatus = 'none';
+          }
+          if (Object.keys(patch).length > 0) {
+            await db.recipients.update(match.id, patch);
+          }
         }
         continue;
       }
@@ -210,6 +227,8 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
         email: c.email,
         name: c.name,
         bioText: c.bioText,
+        githubUrl: c.githubUrl,
+        githubStatus: c.githubUrl ? 'none' : undefined,
         sourceFileName: c.sourceFileName,
         customFields: c.customFields,
         tailorStatus: 'none',
@@ -309,6 +328,29 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
     const nextSettings: AppSettings = { ...settings, savedTailorPrompts: nextList };
     setSettings(nextSettings);
     await saveSettings(nextSettings);
+  };
+
+  const getSelectedAccountKeys = (c: Campaign): string[] => {
+    if (Array.isArray(c.accountKeys) && c.accountKeys.length > 0) {
+      return c.accountKeys;
+    }
+    return c.accountKey ? [c.accountKey] : [];
+  };
+
+  const toggleCampaignAccount = (accountKey: string) => {
+    if (!campaign) return;
+    const current = getSelectedAccountKeys(campaign);
+    let next: string[];
+    if (current.includes(accountKey)) {
+      next = current.filter((k) => k !== accountKey);
+    } else {
+      next = [...current, accountKey];
+    }
+    void persistCampaign({
+      ...campaign,
+      accountKey: next[0] ?? '',
+      accountKeys: next,
+    });
   };
 
   const handleSaveAndExit = async () => {
@@ -439,36 +481,75 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Select Outlook Account (Isolated Queue & Tab) *
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-brand-600" />
+                Select Outlook Account(s) — Single or Multi-Account Concurrent Pool *
+              </label>
+              {accounts.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const onlineKeys = accounts
+                      .filter((a) => a.status === 'online')
+                      .map((a) => a.accountKey);
+                    const keys = onlineKeys.length > 0 ? onlineKeys : accounts.map((a) => a.accountKey);
+                    void persistCampaign({
+                      ...campaign,
+                      accountKey: keys[0] ?? '',
+                      accountKeys: keys,
+                    });
+                  }}
+                  className="text-[11px] font-medium text-brand-600 hover:underline"
+                >
+                  Select All Online ({accounts.filter((a) => a.status === 'online').length})
+                </button>
+              )}
+            </div>
+            {getSelectedAccountKeys(campaign).length > 1 && (
+              <div className="mb-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
+                <strong>
+                  Multi-Account Pool ({getSelectedAccountKeys(campaign).length} accounts):
+                </strong>{' '}
+                Recipients will be distributed round-robin concurrently across all selected Outlook
+                accounts, using each account&apos;s own sender profile and daily limit.
+              </div>
+            )}
             {accounts.length === 0 ? (
               <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                No open Outlook Web tabs detected yet. Open Outlook in Firefox (use Multi-Account
-                Containers for multiple accounts) and click <strong>Scan Outlook Tabs</strong> in
-                the top bar.
+                No open Outlook Web tabs detected yet. Click <strong>+ New Container</strong> or{' '}
+                <strong>Scan Tabs</strong> in the top bar.
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {accounts.map((acc) => {
-                  const selected = campaign.accountKey === acc.accountKey;
+                  const selectedKeys = getSelectedAccountKeys(campaign);
+                  const selected = selectedKeys.includes(acc.accountKey);
                   return (
                     <button
                       key={acc.accountKey}
                       type="button"
-                      onClick={() =>
-                        void persistCampaign({ ...campaign, accountKey: acc.accountKey })
-                      }
+                      onClick={() => toggleCampaignAccount(acc.accountKey)}
                       className={`text-left p-3 rounded-xl border transition ${
                         selected
                           ? 'border-brand-500 bg-brand-50/50 ring-1 ring-brand-300'
                           : 'border-slate-200 hover:border-slate-300'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-slate-900">{acc.email}</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            readOnly
+                            checked={selected}
+                            className="rounded text-brand-600 pointer-events-none"
+                          />
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {acc.email}
+                          </span>
+                        </div>
                         <span
-                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0 ${
                             acc.status === 'online'
                               ? 'bg-emerald-100 text-emerald-700'
                               : 'bg-slate-100 text-slate-600'
@@ -477,7 +558,7 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
                           {acc.status === 'online' ? 'Online' : acc.status}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
+                      <div className="text-[11px] text-slate-500 mt-0.5 pl-5">
                         Container: <strong>{acc.containerName}</strong> • {acc.origin}
                       </div>
                     </button>
@@ -540,7 +621,7 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
         </div>
       )}
 
-      {/* Step 1: Recipients */}
+      {/* Step 1: Recipients, Bios & GitHub URLs */}
       {step === 1 && (
         <div className="space-y-4">
           <RecipientImporter onImportContacts={(c) => void handleImportContacts(c)} />
@@ -619,9 +700,11 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div className="bg-slate-50 rounded-lg p-3 space-y-1 border border-slate-200">
-              <div className="text-slate-500">Outlook Account</div>
+              <div className="text-slate-500">Outlook Account(s)</div>
               <div className="font-semibold text-slate-900">
-                {boundAccount
+                {getSelectedAccountKeys(campaign).length > 1
+                  ? `Multi-Account Pool (${getSelectedAccountKeys(campaign).length} accounts concurrently)`
+                  : boundAccount
                   ? `[${boundAccount.containerName}] ${boundAccount.email}`
                   : 'Not selected'}
               </div>

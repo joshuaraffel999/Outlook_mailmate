@@ -17,7 +17,8 @@ import { computeNextDelayMs, formatDuration } from '../shared/intervalPresets';
 import { plainTextToHtml, renderTemplate } from '../shared/templateEngine';
 import { loadSettings } from '../shared/settings';
 import { resolveAccountTabId } from './accountRegistry';
-import { tailorEmailWithXpiki } from './xpikiClient';
+import { DEFAULT_GITHUB_OPTIONS, inspectGitHubTarget } from './githubClient';
+import { promptRequestsGitHubScan, tailorEmailWithXpiki } from './xpikiClient';
 
 interface AccountRunnerState {
   accountKey: string;
@@ -35,9 +36,18 @@ interface AccountRunnerState {
 
 const ALARM_PREFIX = 'mailmate_send::';
 
+export function getCampaignAccountKeys(campaign: Pick<Campaign, 'accountKey' | 'accountKeys'>): string[] {
+  if (Array.isArray(campaign.accountKeys) && campaign.accountKeys.length > 0) {
+    return Array.from(new Set(campaign.accountKeys.filter(Boolean)));
+  }
+  return campaign.accountKey ? [campaign.accountKey] : [];
+}
+
 /**
- * Isolated multi-account campaign orchestrator.
- * Each Outlook accountKey gets its own independent runner, timer, alarm, and Outlook tab.
+ * Scalable N-account campaign orchestrator.
+ * - Supports 3, 5, 10+ Outlook accounts sending concurrently (configurable maxConcurrentAccounts).
+ * - Supports BOTH independent campaigns per account AND Multi-Account Sender Pools (one campaign
+ *   distributed atomically round-robin across N selected Outlook accounts concurrently!).
  */
 export class MultiAccountRunnerManager {
   private runners = new Map<string, AccountRunnerState>();
@@ -72,6 +82,21 @@ export class MultiAccountRunnerManager {
     }
   }
 
+  private async abortTabSend(tabId: number | undefined): Promise<void> {
+    if (tabId === undefined) return;
+    try {
+      await browser.tabs.sendMessage(tabId, { type: 'ABORT_SEND' });
+    } catch {
+      // Tab may already be closed
+    }
+  }
+
+  private getActiveRunnersForCampaign(campaignId: string): AccountRunnerState[] {
+    return Array.from(this.runners.values()).filter(
+      (r) => r.campaignId === campaignId && !r.stopped,
+    );
+  }
+
   async getLiveSnapshots(): Promise<LiveRunnerSnapshot[]> {
     const snapshots: LiveRunnerSnapshot[] = [];
     for (const runner of this.runners.values()) {
@@ -96,34 +121,71 @@ export class MultiAccountRunnerManager {
   }
 
   async startCampaign(campaignId: string): Promise<{ ok: boolean; error?: string }> {
-    const campaign = await db.campaigns.get(campaignId);
+    const [campaign, settings] = await Promise.all([db.campaigns.get(campaignId), loadSettings()]);
     if (!campaign) {
       return { ok: false, error: 'Campaign not found.' };
     }
 
-    const accountKey = campaign.accountKey || 'simulate-only';
+    const assignedKeys =
+      campaign.scheduleConfig.dryRunMode === 'simulate' && getCampaignAccountKeys(campaign).length === 0
+        ? ['simulate-only']
+        : getCampaignAccountKeys(campaign);
 
-    // Strict per-account lock: only one campaign per Outlook account at a time
-    const existing = this.runners.get(accountKey);
-    if (existing && existing.campaignId !== campaignId && !existing.stopped) {
+    if (assignedKeys.length === 0) {
+      return { ok: false, error: 'Select at least one Outlook account before starting.' };
+    }
+
+    // Check global concurrency limit (default 10, user-configurable)
+    const maxConcurrent = Math.max(1, settings.behavior.maxConcurrentAccounts ?? 10);
+    const otherActiveCount = Array.from(this.runners.values()).filter(
+      (r) => !r.stopped && r.campaignId !== campaignId,
+    ).length;
+
+    // Check per-account conflicts (one active campaign per Outlook mailbox)
+    const eligibleKeys: string[] = [];
+    const conflicts: string[] = [];
+    for (const key of assignedKeys) {
+      const existing = this.runners.get(key);
+      if (existing && existing.campaignId !== campaignId && !existing.stopped) {
+        conflicts.push(`${key} (running "${existing.campaignName}")`);
+      } else {
+        eligibleKeys.push(key);
+      }
+    }
+
+    if (eligibleKeys.length === 0) {
       return {
         ok: false,
-        error: `Another campaign ("${existing.campaignName}") is already running on this Outlook account. Pause it first or run on a different Outlook account.`,
+        error: `Assigned Outlook account(s) are already busy: ${conflicts.join(', ')}.`,
       };
     }
 
-    // Verify Outlook tab exists (unless pure simulation mode)
-    let boundTabId: number | undefined;
-    if (campaign.scheduleConfig.dryRunMode !== 'simulate') {
-      const tabId = await resolveAccountTabId(campaign.accountKey);
-      if (tabId === null) {
-        return {
-          ok: false,
-          error:
-            'No open, logged-in Outlook tab found for this account. Open Outlook in the right Firefox container (or click Reopen in Background) and try again.',
-        };
+    if (otherActiveCount + eligibleKeys.length > maxConcurrent) {
+      return {
+        ok: false,
+        error: `Concurrency limit (${maxConcurrent} simultaneous accounts) reached. Increase "Max Concurrent Accounts" in Settings or pause another campaign.`,
+      };
+    }
+
+    // Resolve tabs for each eligible account
+    const readyAccounts: Array<{ accountKey: string; tabId?: number }> = [];
+    for (const key of eligibleKeys) {
+      if (campaign.scheduleConfig.dryRunMode === 'simulate') {
+        readyAccounts.push({ accountKey: key, tabId: undefined });
+      } else {
+        const tabId = await resolveAccountTabId(key);
+        if (tabId !== null) {
+          readyAccounts.push({ accountKey: key, tabId });
+        }
       }
-      boundTabId = tabId;
+    }
+
+    if (readyAccounts.length === 0) {
+      return {
+        ok: false,
+        error:
+          'No open, logged-in Outlook tab found for the selected account(s). Open Outlook in the matching Firefox container(s) and try again.',
+      };
     }
 
     // Reset any stuck 'sending' rows back to 'pending' (crash recovery)
@@ -134,17 +196,6 @@ export class MultiAccountRunnerManager {
 
     await recomputeCampaignStats(campaignId);
 
-    const state: AccountRunnerState = {
-      accountKey,
-      campaignId,
-      campaignName: campaign.name,
-      boundTabId,
-      busy: false,
-      stopped: false,
-      currentPhase: 'idle',
-    };
-    this.runners.set(accountKey, state);
-
     await db.campaigns.update(campaignId, {
       status: 'running',
       lastError: undefined,
@@ -154,42 +205,62 @@ export class MultiAccountRunnerManager {
 
     await logActivity({
       campaignId,
-      accountKey,
+      accountKey: readyAccounts[0].accountKey,
       level: 'info',
-      message: `Campaign started (${campaign.deliveryMode}, ${campaign.composeMode}, dryRun=${campaign.scheduleConfig.dryRunMode}).`,
+      message: `Campaign started across ${readyAccounts.length} Outlook account(s) (${campaign.deliveryMode}, ${campaign.composeMode}, dryRun=${campaign.scheduleConfig.dryRunMode}).`,
     });
 
-    await this.setTabKeepalive(boundTabId, true);
+    // Launch all assigned account runners concurrently with a gentle 2.5s stagger per extra account
+    readyAccounts.forEach(({ accountKey, tabId }, index) => {
+      const state: AccountRunnerState = {
+        accountKey,
+        campaignId,
+        campaignName: campaign.name,
+        boundTabId: tabId,
+        busy: false,
+        stopped: false,
+        currentPhase: index === 0 ? 'idle' : 'waiting',
+        nextSendAt: index === 0 ? undefined : Date.now() + index * 2500,
+      };
+      this.runners.set(accountKey, state);
+      void this.setTabKeepalive(tabId, true);
 
-    // Kick off first send unit asynchronously without blocking message response
-    void this.processNextUnit(accountKey);
+      if (index === 0) {
+        void this.processNextUnit(accountKey);
+      } else {
+        state.timerId = setTimeout(() => {
+          void this.processNextUnit(accountKey);
+        }, index * 2500);
+      }
+    });
+
     return { ok: true };
   }
 
-  private async abortTabSend(tabId: number | undefined): Promise<void> {
-    if (tabId === undefined) return;
-    try {
-      await browser.tabs.sendMessage(tabId, { type: 'ABORT_SEND' });
-    } catch {
-      // Tab may already be closed
-    }
-  }
-
-  async pauseCampaign(campaignId: string, reason?: string): Promise<{ ok: boolean; error?: string }> {
-    const campaign = await db.campaigns.get(campaignId);
-    if (!campaign) return { ok: false, error: 'Campaign not found.' };
-
-    const accountKey = campaign.accountKey || 'simulate-only';
+  private async stopSingleRunner(accountKey: string): Promise<void> {
     const runner = this.runners.get(accountKey);
-    if (runner && runner.campaignId === campaignId) {
+    if (runner) {
       runner.stopped = true;
       if (runner.timerId) clearTimeout(runner.timerId);
       await this.abortTabSend(runner.boundTabId);
       await this.setTabKeepalive(runner.boundTabId, false);
       this.runners.delete(accountKey);
     }
-
     await browser.alarms.clear(this.alarmName(accountKey));
+  }
+
+  async pauseCampaign(campaignId: string, reason?: string): Promise<{ ok: boolean; error?: string }> {
+    const campaign = await db.campaigns.get(campaignId);
+    if (!campaign) return { ok: false, error: 'Campaign not found.' };
+
+    const active = this.getActiveRunnersForCampaign(campaignId);
+    for (const r of active) {
+      await this.stopSingleRunner(r.accountKey);
+    }
+    // Also clear alarms for all assigned keys in case event page slept
+    for (const key of getCampaignAccountKeys(campaign)) {
+      await browser.alarms.clear(this.alarmName(key));
+    }
 
     await db.campaigns.update(campaignId, {
       status: 'paused',
@@ -200,7 +271,7 @@ export class MultiAccountRunnerManager {
 
     await logActivity({
       campaignId,
-      accountKey,
+      accountKey: campaign.accountKey || 'pool',
       level: reason ? 'warn' : 'info',
       message: reason ? `Campaign paused: ${reason}` : 'Campaign paused by user.',
     });
@@ -211,21 +282,28 @@ export class MultiAccountRunnerManager {
     return { ok: true };
   }
 
+  async pauseAllCampaigns(): Promise<{ ok: boolean; pausedCount: number }> {
+    const uniqueIds = Array.from(
+      new Set(Array.from(this.runners.values()).map((r) => r.campaignId)),
+    );
+    for (const id of uniqueIds) {
+      await this.pauseCampaign(id);
+    }
+    return { ok: true, pausedCount: uniqueIds.length };
+  }
+
   async stopCampaign(campaignId: string): Promise<{ ok: boolean; error?: string }> {
     const campaign = await db.campaigns.get(campaignId);
     if (!campaign) return { ok: false, error: 'Campaign not found.' };
 
-    const accountKey = campaign.accountKey || 'simulate-only';
-    const runner = this.runners.get(accountKey);
-    if (runner && runner.campaignId === campaignId) {
-      runner.stopped = true;
-      if (runner.timerId) clearTimeout(runner.timerId);
-      await this.abortTabSend(runner.boundTabId);
-      await this.setTabKeepalive(runner.boundTabId, false);
-      this.runners.delete(accountKey);
+    const active = this.getActiveRunnersForCampaign(campaignId);
+    for (const r of active) {
+      await this.stopSingleRunner(r.accountKey);
+    }
+    for (const key of getCampaignAccountKeys(campaign)) {
+      await browser.alarms.clear(this.alarmName(key));
     }
 
-    await browser.alarms.clear(this.alarmName(accountKey));
     await db.campaigns.update(campaignId, {
       status: 'stopped',
       nextSendAt: undefined,
@@ -234,7 +312,7 @@ export class MultiAccountRunnerManager {
 
     await logActivity({
       campaignId,
-      accountKey,
+      accountKey: campaign.accountKey || 'pool',
       level: 'info',
       message: 'Campaign stopped by user.',
     });
@@ -260,10 +338,21 @@ export class MultiAccountRunnerManager {
   async handleTabClosed(tabId: number): Promise<void> {
     for (const runner of Array.from(this.runners.values())) {
       if (runner.boundTabId === tabId) {
-        await this.pauseCampaign(
-          runner.campaignId,
-          'Bound Outlook tab was closed. Reopen it in the original container and click Resume.',
-        );
+        const campaignId = runner.campaignId;
+        await this.stopSingleRunner(runner.accountKey);
+        await logActivity({
+          campaignId,
+          accountKey: runner.accountKey,
+          level: 'warn',
+          message: `Outlook tab for ${runner.accountKey} was closed.`,
+        });
+        // Only pause the whole campaign if NO other pool accounts remain running
+        if (this.getActiveRunnersForCampaign(campaignId).length === 0) {
+          await this.pauseCampaign(
+            campaignId,
+            'Bound Outlook tab was closed. Reopen it in the original container and click Resume.',
+          );
+        }
       }
     }
   }
@@ -276,9 +365,9 @@ export class MultiAccountRunnerManager {
     // If MV3 event page woke from idle, reconstruct runner from IndexedDB
     if (!runner) {
       const runningCampaign = await db.campaigns
-        .where('accountKey')
-        .equals(accountKey)
-        .filter((c) => c.status === 'running')
+        .where('status')
+        .equals('running')
+        .filter((c) => getCampaignAccountKeys(c).includes(accountKey))
         .first();
       if (!runningCampaign) return;
 
@@ -320,12 +409,11 @@ export class MultiAccountRunnerManager {
       campaignId: campaign.id,
       accountKey: runner.accountKey,
       level: 'info',
-      message: `Waiting ${formatDuration(delayMs / 1000)} before next send (${
-        campaign.scheduleConfig.randomEnabled ? 'random' : 'fixed'
-      }).`,
+      message: `[${runner.accountKey.split('::')[1] || runner.accountKey}] Waiting ${formatDuration(
+        delayMs / 1000,
+      )} before next send (${campaign.scheduleConfig.randomEnabled ? 'random' : 'fixed'}).`,
     });
 
-    // Dual scheduler: in-memory timer for exact sub-minute accuracy + browser.alarm watchdog
     if (runner.timerId) clearTimeout(runner.timerId);
     runner.timerId = setTimeout(() => {
       void this.processNextUnit(runner.accountKey);
@@ -337,6 +425,50 @@ export class MultiAccountRunnerManager {
       });
     } catch {
       // ignore alarm error
+    }
+  }
+
+  /**
+   * Atomically claims the next pending recipient(s) inside a Dexie rw transaction
+   * so multiple concurrent Outlook accounts on the same campaign NEVER double-send!
+   */
+  private async claimNextBatch(campaign: Campaign): Promise<Recipient[]> {
+    const batchSize =
+      campaign.deliveryMode === 'bulk' ? Math.max(1, campaign.bulkConfig.batchSize) : 1;
+
+    return db.transaction('rw', db.recipients, async () => {
+      const pendingRows = await db.recipients
+        .where('[campaignId+sendStatus]')
+        .equals([campaign.id, 'pending'])
+        .sortBy('orderIndex');
+
+      if (pendingRows.length === 0) return [];
+      const claimed = pendingRows.slice(0, batchSize);
+      for (const r of claimed) {
+        await db.recipients.update(r.id, {
+          sendStatus: 'sending',
+          attempts: r.attempts + 1,
+        });
+      }
+      return claimed;
+    });
+  }
+
+  private async retireAccountOrPauseCampaign(
+    runner: AccountRunnerState,
+    campaign: Campaign,
+    reason: string,
+  ): Promise<void> {
+    await this.stopSingleRunner(runner.accountKey);
+    await logActivity({
+      campaignId: campaign.id,
+      accountKey: runner.accountKey,
+      level: 'warn',
+      message: reason,
+    });
+    // If other accounts in a multi-account sender pool are still running, let them continue!
+    if (this.getActiveRunnersForCampaign(campaign.id).length === 0) {
+      await this.pauseCampaign(campaign.id, reason);
     }
   }
 
@@ -354,81 +486,110 @@ export class MultiAccountRunnerManager {
         return;
       }
 
-      const account = await db.accounts.get(campaign.accountKey);
+      const account = await db.accounts.get(accountKey);
 
       // Check per-account daily limit
       const dailyLimit = campaign.scheduleConfig.dailyLimit ?? 0;
       if (dailyLimit > 0 && campaign.scheduleConfig.dryRunMode === 'off') {
-        const todaySent = await getAccountDailyCount(campaign.accountKey);
+        const todaySent = await getAccountDailyCount(accountKey);
         if (todaySent >= dailyLimit) {
-          await this.pauseCampaign(
-            campaign.id,
-            `Daily send cap (${dailyLimit}) reached for ${account?.email || campaign.accountKey}.`,
+          await this.retireAccountOrPauseCampaign(
+            runner,
+            campaign,
+            `Daily send cap (${dailyLimit}) reached for ${account?.email || accountKey}.`,
           );
           return;
         }
       }
 
-      // Fetch next pending recipient(s)
-      const pendingRows = await db.recipients
-        .where('[campaignId+sendStatus]')
-        .equals([campaign.id, 'pending'])
-        .sortBy('orderIndex');
+      // Atomically claim next pending recipient(s)
+      const batch = await this.claimNextBatch(campaign);
 
-      if (pendingRows.length === 0) {
-        // Campaign finished!
-        runner.stopped = true;
-        await this.setTabKeepalive(runner.boundTabId, false);
-        await browser.alarms.clear(this.alarmName(accountKey));
-        this.runners.delete(accountKey);
+      if (batch.length === 0) {
+        await this.stopSingleRunner(accountKey);
 
-        const stats = await recomputeCampaignStats(campaign.id);
-        await db.campaigns.update(campaign.id, {
-          status: 'completed',
-          nextSendAt: undefined,
-          updatedAt: Date.now(),
-        });
-        await logActivity({
-          campaignId: campaign.id,
-          accountKey,
-          level: 'info',
-          message: `Campaign completed! Sent: ${stats.sent}, Failed: ${stats.failed}.`,
-        });
-        await this.notifyUser(
-          `Completed — ${campaign.name}`,
-          `Sent ${stats.sent} email(s), ${stats.failed} failed.`,
-        );
+        // Only mark campaign completed when ALL pool runners are done and zero 'sending' remain
+        const stillSending = await db.recipients
+          .where('[campaignId+sendStatus]')
+          .equals([campaign.id, 'sending'])
+          .count();
+        if (stillSending === 0 && this.getActiveRunnersForCampaign(campaign.id).length === 0) {
+          const stats = await recomputeCampaignStats(campaign.id);
+          await db.campaigns.update(campaign.id, {
+            status: 'completed',
+            nextSendAt: undefined,
+            updatedAt: Date.now(),
+          });
+          await logActivity({
+            campaignId: campaign.id,
+            accountKey,
+            level: 'info',
+            message: `Campaign completed! Sent: ${stats.sent}, Failed: ${stats.failed}.`,
+          });
+          await this.notifyUser(
+            `Completed — ${campaign.name}`,
+            `Sent ${stats.sent} email(s), ${stats.failed} failed.`,
+          );
+        }
         return;
       }
 
-      const batch: Recipient[] =
-        campaign.deliveryMode === 'bulk'
-          ? pendingRows.slice(0, Math.max(1, campaign.bulkConfig.batchSize))
-          : [pendingRows[0]];
-
       runner.currentRecipientEmail =
         batch.length === 1 ? batch[0].email : `${batch[0].email} (+${batch.length - 1} more)`;
-
-      // Mark batch as 'sending' atomically
-      for (const r of batch) {
-        await db.recipients.update(r.id, {
-          sendStatus: 'sending',
-          attempts: r.attempts + 1,
-        });
-      }
 
       // Prepare subject & body
       let finalSubject = '';
       let finalBodyText = '';
 
       if (campaign.composeMode === 'tailor' && batch.length === 1) {
-        const rec = batch[0];
+        let rec = batch[0];
         if (rec.tailorStatus === 'ready' && rec.tailoredSubject && rec.tailoredBody) {
           finalSubject = rec.tailoredSubject;
           finalBodyText = rec.tailoredBody;
         } else {
           runner.currentPhase = 'tailoring';
           const settings = await loadSettings();
+
+          // Lazy on-demand GitHub inspection ONLY when the user's Additional Prompt (or recipient note) asks to scan GitHub/repos
+          const ghOpts = { ...DEFAULT_GITHUB_OPTIONS, ...(campaign.tailorConfig.githubOptions ?? {}) };
+          const wantsGitHubScan = promptRequestsGitHubScan(
+            campaign.tailorConfig.additionalPrompt,
+            rec.customPrompt,
+          );
+          if (
+            ghOpts.enabled &&
+            wantsGitHubScan &&
+            rec.githubUrl?.trim() &&
+            rec.githubStatus !== 'ready'
+          ) {
+            try {
+              const inspected = await inspectGitHubTarget(
+                rec.githubUrl,
+                ghOpts,
+                settings.github?.personalAccessToken,
+              );
+              await db.recipients.update(rec.id, {
+                githubData: inspected.data,
+                githubStatus: 'ready',
+                githubError: undefined,
+              });
+              rec = { ...rec, githubData: inspected.data, githubStatus: 'ready' };
+            } catch (ghErr) {
+              const msg = ghErr instanceof Error ? ghErr.message : String(ghErr);
+              await db.recipients.update(rec.id, {
+                githubStatus: 'error',
+                githubError: msg,
+              });
+              await logActivity({
+                campaignId: campaign.id,
+                accountKey,
+                recipientId: rec.id,
+                level: 'warn',
+                message: `GitHub inspect skipped for ${rec.email}: ${msg}`,
+              });
+            }
+          }
+
           try {
             const tailored = await tailorEmailWithXpiki({
               aiConfig: settings.ai,
@@ -466,9 +627,14 @@ export class MultiAccountRunnerManager {
               level: 'error',
               message: `AI Tailor failed for ${rec.email}: ${msg}`,
             });
-            if (pendingRows.length > batch.length) {
+            const more = await db.recipients
+              .where('[campaignId+sendStatus]')
+              .equals([campaign.id, 'pending'])
+              .count();
+            if (more > 0) {
               await this.scheduleNextTick(runner, campaign);
             } else {
+              runner.busy = false;
               void this.processNextUnit(accountKey);
             }
             return;
@@ -523,15 +689,15 @@ export class MultiAccountRunnerManager {
         result = { ok: true, mode: 'simulate' };
       } else {
         runner.currentPhase = 'verifying';
-        const tabId = await resolveAccountTabId(campaign.accountKey);
+        const tabId = await resolveAccountTabId(accountKey);
         if (tabId === null) {
-          // Revert batch to pending and pause cleanly
           for (const r of batch) {
             await db.recipients.update(r.id, { sendStatus: 'pending' });
           }
-          await this.pauseCampaign(
-            campaign.id,
-            `Outlook tab for ${account?.email || campaign.accountKey} is unavailable. Reopen and resume.`,
+          await this.retireAccountOrPauseCampaign(
+            runner,
+            campaign,
+            `Outlook tab for ${account?.email || accountKey} is unavailable. Reopen and resume.`,
           );
           return;
         }
@@ -565,7 +731,7 @@ export class MultiAccountRunnerManager {
         return;
       }
 
-      // Handle critical account/rate-limit stops by pausing the campaign immediately
+      // Handle critical account/rate-limit stops safely per account
       if (
         !result.ok &&
         (result.code === 'ACCOUNT_MISMATCH' ||
@@ -575,7 +741,11 @@ export class MultiAccountRunnerManager {
         for (const r of batch) {
           await db.recipients.update(r.id, { sendStatus: 'pending' });
         }
-        await this.pauseCampaign(campaign.id, result.error || 'Paused for safety.');
+        await this.retireAccountOrPauseCampaign(
+          runner,
+          campaign,
+          result.error || 'Paused for safety.',
+        );
         return;
       }
 
@@ -590,14 +760,14 @@ export class MultiAccountRunnerManager {
           });
         }
         if (campaign.scheduleConfig.dryRunMode === 'off') {
-          await incrementAccountDailyCount(campaign.accountKey, batch.length);
+          await incrementAccountDailyCount(accountKey, batch.length);
         }
         await logActivity({
           campaignId: campaign.id,
           accountKey,
           recipientId: batch.length === 1 ? batch[0].id : undefined,
           level: 'info',
-          message: `${
+          message: `[${account?.email || accountKey}] ${
             result.mode === 'save_draft'
               ? 'Saved draft'
               : result.mode === 'simulate'
@@ -617,13 +787,12 @@ export class MultiAccountRunnerManager {
           accountKey,
           recipientId: batch.length === 1 ? batch[0].id : undefined,
           level: 'error',
-          message: `Failed for ${runner.currentRecipientEmail}: ${result.error}`,
+          message: `[${account?.email || accountKey}] Failed for ${runner.currentRecipientEmail}: ${result.error}`,
         });
       }
 
       await recomputeCampaignStats(campaign.id);
 
-      // Schedule next unit if more pending remain
       const remaining = await db.recipients
         .where('[campaignId+sendStatus]')
         .equals([campaign.id, 'pending'])
@@ -632,7 +801,6 @@ export class MultiAccountRunnerManager {
       if (remaining > 0 && !runner.stopped) {
         await this.scheduleNextTick(runner, campaign);
       } else if (!runner.stopped) {
-        // Trigger immediate completion pass
         runner.busy = false;
         void this.processNextUnit(accountKey);
         return;

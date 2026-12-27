@@ -1,11 +1,13 @@
 import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
+import { extractGitHubUrlFromText, parseGitHubUrl } from '../../background/githubClient';
 import { isValidEmail, normalizeEmail, type ExtractedContact } from './contactExtractor';
 
 export interface ColumnMapping {
   emailColumn: string;
   nameColumn: string;
   bioColumn: string;
+  githubColumn?: string;
 }
 
 export interface ParsedSpreadsheet {
@@ -32,8 +34,9 @@ export function autoSuggestColumnMapping(headers: string[]): ColumnMapping {
   const emailColumn = findMatch([/^e[\-_ ]?mail$/, /e[\-_ ]?mail/, /^mail$/, /address/]);
   const nameColumn = findMatch([/^full[\-_ ]?name$/, /^name$/, /first[\-_ ]?name/, /recipient/, /person/, /contact/]);
   const bioColumn = findMatch([/bio/, /resume/, /cv/, /profile/, /summary/, /about/, /notes?/, /background/, /description/]);
+  const githubColumn = findMatch([/github/, /^git$/, /repo/, /portfolio/]);
 
-  return { emailColumn, nameColumn, bioColumn };
+  return { emailColumn, nameColumn, bioColumn, githubColumn };
 }
 
 function normalizeRows(rawRows: Record<string, unknown>[]): {
@@ -120,10 +123,20 @@ export function mapSpreadsheetToContacts(
 
     const name = mapping.nameColumn ? (row[mapping.nameColumn] ?? '').trim() : '';
     const bioText = mapping.bioColumn ? (row[mapping.bioColumn] ?? '').trim() : '';
+    const rawGithub = mapping.githubColumn ? (row[mapping.githubColumn] ?? '').trim() : '';
+    const githubUrl =
+      (rawGithub ? parseGitHubUrl(rawGithub)?.normalizedUrl || rawGithub : '') ||
+      extractGitHubUrlFromText(bioText) ||
+      undefined;
 
     const customFields: Record<string, string> = {};
     for (const [k, v] of Object.entries(row)) {
-      if (k === mapping.emailColumn || k === mapping.nameColumn || k === mapping.bioColumn) {
+      if (
+        k === mapping.emailColumn ||
+        k === mapping.nameColumn ||
+        k === mapping.bioColumn ||
+        (mapping.githubColumn && k === mapping.githubColumn)
+      ) {
         continue;
       }
       if (v) {
@@ -135,6 +148,7 @@ export function mapSpreadsheetToContacts(
       email,
       name,
       bioText,
+      githubUrl,
       sourceFileName: spreadsheet.fileName,
       customFields,
     });

@@ -13,6 +13,7 @@ import {
   Trash2,
   Eye,
   EyeOff,
+  GitBranch,
 } from 'lucide-react';
 import type {
   Recipient,
@@ -20,11 +21,16 @@ import type {
   SenderProfile,
   TailorConfig,
 } from '../../shared/types';
-import { buildTailorPrompts } from '../../background/xpikiClient';
+import { DEFAULT_GITHUB_OPTIONS } from '../../background/githubClient';
+import { buildTailorPrompts, promptRequestsGitHubScan } from '../../background/xpikiClient';
 
 const PAGE_SIZE = 30;
 
 const QUICK_PROMPT_CHIPS = [
+  {
+    label: 'Scan GitHub Repos',
+    text: 'Inspect their GitHub repositories (from their GitHub URL) and naturally reference specific projects, languages, or README details that connect to my message.',
+  },
   {
     label: 'Concise (<120 words)',
     text: 'Keep the entire email concise (under 120 words) with short, punchy paragraphs.',
@@ -94,6 +100,9 @@ export const TailorComposer: React.FC<TailorComposerProps> = ({
   const [showSaveBox, setShowSaveBox] = useState(false);
 
   const additionalPrompt = tailorConfig.additionalPrompt ?? '';
+  const ghOpts = { ...DEFAULT_GITHUB_OPTIONS, ...(tailorConfig.githubOptions ?? {}) };
+  const recipientsWithGithub = recipients.filter((r) => Boolean(r.githubUrl?.trim())).length;
+  const promptWantsGithub = promptRequestsGitHubScan(additionalPrompt);
   const readyCount = recipients.filter((r) => r.tailorStatus === 'ready').length;
   const missingBioCount = recipients.filter((r) => !r.bioText.trim()).length;
   const totalPages = Math.max(1, Math.ceil(recipients.length / PAGE_SIZE));
@@ -355,14 +364,32 @@ export const TailorComposer: React.FC<TailorComposerProps> = ({
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={Boolean(tailorConfig.tailorWithoutBio)}
-              onChange={(e) => onChange({ ...tailorConfig, tailorWithoutBio: e.target.checked })}
-            />
-            <span>Also run AI tailoring on recipients who have no bio/resume</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(tailorConfig.tailorWithoutBio)}
+                onChange={(e) => onChange({ ...tailorConfig, tailorWithoutBio: e.target.checked })}
+              />
+              <span>Also run AI tailoring on recipients who have no bio/resume</span>
+            </label>
+
+            {recipientsWithGithub > 0 && (
+              <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={ghOpts.enabled}
+                  onChange={(e) =>
+                    onChange({
+                      ...tailorConfig,
+                      githubOptions: { ...ghOpts, enabled: e.target.checked },
+                    })
+                  }
+                />
+                <span>Fetch repo data via GitHub API when prompt mentions GitHub/repos</span>
+              </label>
+            )}
+          </div>
 
           {additionalPrompt.trim() && (
             <button
@@ -374,6 +401,18 @@ export const TailorComposer: React.FC<TailorComposerProps> = ({
             </button>
           )}
         </div>
+
+        {recipientsWithGithub > 0 && promptWantsGithub && (
+          <div className="flex items-center gap-2 text-xs bg-purple-50 border border-purple-200 text-purple-900 rounded-lg px-3 py-2">
+            <GitBranch className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+            <span>
+              <strong>Prompt-driven GitHub scan active:</strong>{' '}
+              {ghOpts.enabled
+                ? `Will inspect repositories for ${recipientsWithGithub} recipient(s) with GitHub URLs during tailoring.`
+                : `Passing raw GitHub URLs directly to the AI model for ${recipientsWithGithub} recipient(s) (local GitHub API fetch disabled).`}
+            </span>
+          </div>
+        )}
 
         {/* Saved Prompts Manage Chips */}
         {savedPrompts.length > 0 && (

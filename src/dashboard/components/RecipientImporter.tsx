@@ -41,6 +41,7 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
   const [tab, setTab] = useState<ImportTab>('spreadsheet');
   const [manualEmail, setManualEmail] = useState('');
   const [manualName, setManualName] = useState('');
+  const [manualGithub, setManualGithub] = useState('');
   const [manualBio, setManualBio] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [pasteHeaderOverride, setPasteHeaderOverride] = useState<boolean | undefined>(undefined);
@@ -55,6 +56,7 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
     emailColumn: '',
     nameColumn: '',
     bioColumn: '',
+    githubColumn: '',
   });
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -116,11 +118,13 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
         email: normalizeEmail(manualEmail),
         name: manualName.trim(),
         bioText: manualBio.trim(),
+        githubUrl: manualGithub.trim() || undefined,
         customFields: {},
       },
     ]);
     setManualEmail('');
     setManualName('');
+    setManualGithub('');
     setManualBio('');
     setStatusMsg('Recipient added.');
   };
@@ -331,7 +335,7 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Email Column *
@@ -356,6 +360,23 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
                     <select
                       value={mapping.nameColumn}
                       onChange={(e) => setMapping({ ...mapping, nameColumn: e.target.value })}
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                    >
+                      <option value="">(None)</option>
+                      {spreadsheet.headers.map((h) => (
+                        <option key={h} value={h}>
+                          {h}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      GitHub URL Column
+                    </label>
+                    <select
+                      value={mapping.githubColumn ?? ''}
+                      onChange={(e) => setMapping({ ...mapping, githubColumn: e.target.value })}
                       className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
                     >
                       <option value="">(None)</option>
@@ -452,7 +473,7 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
 
         {tab === 'manual' && (
           <form onSubmit={handleManualAdd} className="space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Recipient Email *
@@ -476,6 +497,18 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
                   onChange={(e) => setManualName(e.target.value)}
                   placeholder="Jane Doe"
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  GitHub URL (Profile or Repo)
+                </label>
+                <input
+                  type="text"
+                  value={manualGithub}
+                  onChange={(e) => setManualGithub(e.target.value)}
+                  placeholder="https://github.com/janedoe"
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none"
                 />
               </div>
             </div>
@@ -573,6 +606,7 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
                         >
                           <option value="name">Name</option>
                           <option value="email">Email *</option>
+                          <option value="github">GitHub URL</option>
                           <option value="bio">Bio / Resume</option>
                           <option value="location">Location ({'{{location}}'})</option>
                           <option value="custom">Custom Field</option>
@@ -591,6 +625,7 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
                         <tr>
                           <th className="py-1.5 px-2.5">Name</th>
                           <th className="py-1.5 px-2.5">Email</th>
+                          <th className="py-1.5 px-2.5">GitHub</th>
                           <th className="py-1.5 px-2.5">Extra / Location</th>
                           <th className="py-1.5 px-2.5">Bio / Resume</th>
                         </tr>
@@ -604,12 +639,19 @@ export const RecipientImporter: React.FC<RecipientImporterProps> = ({ onImportCo
                             <td className="py-1.5 px-2.5 font-mono text-brand-700 whitespace-nowrap">
                               {c.email}
                             </td>
-                            <td className="py-1.5 px-2.5 text-slate-600 max-w-[160px] truncate">
+                            <td className="py-1.5 px-2.5 font-mono text-purple-700 max-w-[160px] truncate">
+                              {c.githubUrl ? (
+                                c.githubUrl.replace(/^https?:\/\/(www\.)?/, '')
+                              ) : (
+                                <span className="text-slate-400 italic">—</span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-slate-600 max-w-[140px] truncate">
                               {Object.entries(c.customFields)
                                 .map(([k, v]) => `${k}: ${v}`)
                                 .join(', ') || '—'}
                             </td>
-                            <td className="py-1.5 px-2.5 text-slate-600 max-w-[260px] truncate">
+                            <td className="py-1.5 px-2.5 text-slate-600 max-w-[240px] truncate">
                               {c.bioText || <span className="text-slate-400 italic">—</span>}
                             </td>
                           </tr>

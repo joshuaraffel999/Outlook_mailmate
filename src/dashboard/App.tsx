@@ -159,6 +159,20 @@ export const App: React.FC = () => {
     setTimeout(() => void refreshAccounts(), 1500);
   };
 
+  const handleCreateContainer = async () => {
+    const res = await bgApi.createOutlookContainer();
+    if (!res.ok && res.error) {
+      window.alert(res.error);
+      return;
+    }
+    setTimeout(() => void refreshAccounts(), 2500);
+  };
+
+  const handlePauseAll = async () => {
+    await bgApi.pauseAllCampaigns();
+    await pollStatus();
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50">
       {/* Top Navbar */}
@@ -216,6 +230,8 @@ export const App: React.FC = () => {
         selectedAccountKey={selectedAccountKey}
         onSelectAccount={setSelectedAccountKey}
         onRefresh={() => void refreshAccounts()}
+        onCreateContainer={() => void handleCreateContainer()}
+        onPauseAll={() => void handlePauseAll()}
         onReopenTab={(k, dedicated) => void handleReopenTab(k, dedicated)}
         refreshing={refreshingAccounts}
       />

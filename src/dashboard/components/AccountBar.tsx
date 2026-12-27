@@ -1,5 +1,15 @@
 import React from 'react';
-import { RefreshCw, Mail, ExternalLink, Layers, CheckCircle2, AlertCircle, CircleOff } from 'lucide-react';
+import {
+  RefreshCw,
+  Mail,
+  ExternalLink,
+  Layers,
+  CheckCircle2,
+  AlertCircle,
+  CircleOff,
+  Plus,
+  PauseCircle,
+} from 'lucide-react';
 import type { LiveRunnerSnapshot, OutlookAccount } from '../../shared/types';
 
 interface AccountBarProps {
@@ -8,6 +18,8 @@ interface AccountBarProps {
   selectedAccountKey: string; // 'ALL' or specific accountKey
   onSelectAccount: (key: string) => void;
   onRefresh: () => void;
+  onCreateContainer: () => void;
+  onPauseAll: () => void;
   onReopenTab: (accountKey: string, dedicatedWindow?: boolean) => void;
   refreshing: boolean;
 }
@@ -30,10 +42,13 @@ export const AccountBar: React.FC<AccountBarProps> = ({
   selectedAccountKey,
   onSelectAccount,
   onRefresh,
+  onCreateContainer,
+  onPauseAll,
   onReopenTab,
   refreshing,
 }) => {
   const runnerByAccount = new Map(runners.map((r) => [r.accountKey, r]));
+  const activeCount = runners.filter((r) => r.status === 'running').length;
 
   return (
     <div className="bg-white border-b border-slate-200 px-6 py-3">
@@ -109,19 +124,41 @@ export const AccountBar: React.FC<AccountBarProps> = ({
           {accounts.length === 0 && (
             <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full flex items-center gap-1.5">
               <Mail className="w-3.5 h-3.5" />
-              Open Outlook Web in one or more Firefox tabs/containers, then click Scan
+              Open Outlook Web in Firefox tabs/containers, or click + New Container
             </span>
           )}
         </div>
 
-        <button
-          onClick={onRefresh}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          Scan Outlook Tabs
-        </button>
+        <div className="flex items-center gap-2">
+          {activeCount > 0 && (
+            <button
+              onClick={onPauseAll}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+              title="Pause all concurrently running Outlook accounts"
+            >
+              <PauseCircle className="w-3.5 h-3.5" />
+              Pause All ({activeCount})
+            </button>
+          )}
+
+          <button
+            onClick={onCreateContainer}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100"
+            title="Create a new isolated Firefox Multi-Account Container and open Outlook Mail in it"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            New Container
+          </button>
+
+          <button
+            onClick={onRefresh}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            Scan Tabs
+          </button>
+        </div>
       </div>
     </div>
   );

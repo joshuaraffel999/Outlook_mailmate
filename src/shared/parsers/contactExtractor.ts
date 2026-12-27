@@ -1,9 +1,11 @@
+import { extractGitHubUrlFromText } from '../../background/githubClient';
 import { analyzeQuickPaste } from './quickPaste';
 
 export interface ExtractedContact {
   email: string;
   name: string;
   bioText: string;
+  githubUrl?: string;
   sourceFileName?: string;
   customFields: Record<string, string>;
 }
@@ -99,10 +101,13 @@ export function extractContactFromDocumentText(
     guessedName = nameFromFilename(fileName) || (email ? nameFromEmail(email) : '');
   }
 
+  const githubUrl = extractGitHubUrlFromText(cleanedText) || undefined;
+
   return {
     email,
     name: guessedName,
     bioText: cleanedText,
+    githubUrl,
     sourceFileName: fileName,
     customFields: {},
   };

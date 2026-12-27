@@ -302,6 +302,55 @@ export const Settings: React.FC<SettingsProps> = ({ accounts, onAccountsChanged 
           </div>
         )}
 
+        <div className="pt-3 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              GitHub Personal Access Token (optional — 5,000 req/hr vs 60/hr)
+            </label>
+            <input
+              type="password"
+              value={settings.github?.personalAccessToken ?? ''}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  github: { personalAccessToken: e.target.value },
+                })
+              }
+              placeholder="ghp_... (read-only public_repo or fine-grained token)"
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Max Concurrent Outlook Accounts ({settings.behavior.maxConcurrentAccounts ?? 10})
+            </label>
+            <input
+              type="range"
+              min={1}
+              max={20}
+              step={1}
+              value={settings.behavior.maxConcurrentAccounts ?? 10}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  behavior: {
+                    ...settings.behavior,
+                    maxConcurrentAccounts: Number(e.target.value),
+                  },
+                })
+              }
+              className="w-full accent-brand-600 mt-1.5"
+            />
+            <div className="flex justify-between text-[10px] text-slate-400">
+              <span>1</span>
+              <span>5</span>
+              <span>10 (Recommended)</span>
+              <span>20</span>
+            </div>
+          </div>
+        </div>
+
         <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
           <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
             <input

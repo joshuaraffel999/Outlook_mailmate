@@ -13,8 +13,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
     temperature: 0.7,
     maxConcurrency: 3,
   },
+  github: {
+    personalAccessToken: '',
+  },
   behavior: {
     notificationsEnabled: true,
+    maxConcurrentAccounts: 10,
   },
   defaultSchedule: {
     preset: 'safe',
@@ -42,6 +46,9 @@ export async function loadSettings(): Promise<AppSettings> {
   }
   return {
     ai: { ...DEFAULT_SETTINGS.ai, ...(stored.ai ?? {}) },
+    github: {
+      personalAccessToken: stored.github?.personalAccessToken ?? '',
+    },
     behavior: { ...DEFAULT_SETTINGS.behavior, ...(stored.behavior ?? {}) },
     defaultSchedule: {
       ...DEFAULT_SETTINGS.defaultSchedule,
