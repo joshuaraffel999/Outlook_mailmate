@@ -19,6 +19,7 @@ import type {
 } from '../../shared/types';
 import { createId, db, recomputeCampaignStats } from '../../shared/db';
 import { loadSettings, saveSettings } from '../../shared/settings';
+import { getSupportedProvidersLabel } from '../../shared/platform';
 import type { ExtractedContact } from '../../shared/parsers';
 import { DEFAULT_GITHUB_OPTIONS } from '../../background/githubClient';
 import { RecipientImporter } from '../components/RecipientImporter';
@@ -484,7 +485,7 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-brand-600" />
-                Select Outlook Account(s) — Single or Multi-Account Concurrent Pool *
+                Select {getSupportedProvidersLabel()} Account(s) — Single or Multi-Account Pool *
               </label>
               {accounts.length > 1 && (
                 <button
@@ -517,8 +518,8 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
             )}
             {accounts.length === 0 ? (
               <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                No open Outlook Web tabs detected yet. Click <strong>+ New Container</strong> or{' '}
-                <strong>Scan Tabs</strong> in the top bar.
+                No open {getSupportedProvidersLabel()} tabs detected yet. Open your mail tab(s) and
+                click <strong>Scan Tabs</strong> in the top bar.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">

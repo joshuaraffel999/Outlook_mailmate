@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { LiveRunnerSnapshot, OutlookAccount } from '../shared/types';
 import { formatDuration } from '../shared/intervalPresets';
+import { getAppDisplayName, getSupportedProvidersLabel } from '../shared/platform';
 import { bgApi } from '../dashboard/api';
 
 export const Popup: React.FC = () => {
@@ -58,7 +59,7 @@ export const Popup: React.FC = () => {
             <Mail className="w-4 h-4 text-white" />
           </div>
           <div>
-            <div className="text-sm font-bold text-slate-900">MailMate for Outlook</div>
+            <div className="text-sm font-bold text-slate-900">{getAppDisplayName()}</div>
             <div className="text-[11px] text-slate-500">Multi-Account Background Sender</div>
           </div>
         </div>
@@ -157,14 +158,14 @@ export const Popup: React.FC = () => {
         )}
       </div>
 
-      {/* Connected Outlook Accounts */}
+      {/* Connected Mail Accounts */}
       <div className="space-y-1.5">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-          Detected Outlook Accounts ({accounts.length})
+          Detected {getSupportedProvidersLabel()} Accounts ({accounts.length})
         </div>
         {accounts.length === 0 ? (
           <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
-            Open Outlook Web in Firefox tabs/containers to connect accounts.
+            Open {getSupportedProvidersLabel()} in browser tabs to connect accounts.
           </div>
         ) : (
           <div className="space-y-1 max-h-36 overflow-y-auto">

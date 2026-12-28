@@ -1,6 +1,7 @@
 import browser from 'webextension-polyfill';
-import type { ContentAccountInfo, OutlookAccount } from '../shared/types';
+import type { ContentAccountInfo, MailProvider, OutlookAccount } from '../shared/types';
 import { db, defaultSenderProfile, getLocalDateString, makeAccountKey } from '../shared/db';
+import { isChromeBuild } from '../shared/platform';
 
 export const OUTLOOK_URL_PATTERNS = [
   'https://outlook.live.com/*',
@@ -8,6 +9,42 @@ export const OUTLOOK_URL_PATTERNS = [
   'https://outlook.office365.com/*',
   'https://outlook.cloud.microsoft/*',
 ];
+
+export const CHROME_MAIL_URL_PATTERNS = [
+  'https://mail.google.com/*',
+  'https://mail.zoho.com/*',
+  'https://mail.zoho.eu/*',
+  'https://mail.zoho.in/*',
+  'https://mail.zoho.com.au/*',
+  'https://mail.zoho.jp/*',
+  'https://mail.zoho.ca/*',
+  'https://mail.zohocloud.ca/*',
+  'https://workplace.zoho.com/*',
+  'https://workplace.zoho.eu/*',
+  'https://workplace.zoho.in/*',
+];
+
+export function getActiveMailUrlPatterns(): string[] {
+  return isChromeBuild() ? CHROME_MAIL_URL_PATTERNS : OUTLOOK_URL_PATTERNS;
+}
+
+export function supportsFirefoxContainers(): boolean {
+  return Boolean(!isChromeBuild() && browser.contextualIdentities?.query);
+}
+
+function inferProviderFromUrl(urlStr?: string): MailProvider {
+  if (!urlStr) return isChromeBuild() ? 'gmail' : 'outlook';
+  const lower = urlStr.toLowerCase();
+  if (lower.includes('mail.google.com')) return 'gmail';
+  if (lower.includes('zoho.')) return 'zoho';
+  return 'outlook';
+}
+
+function providerDisplayBadge(provider: MailProvider): { name: string; color: string } {
+  if (provider === 'gmail') return { name: 'Gmail', color: 'red' };
+  if (provider === 'zoho') return { name: 'Zoho Mail', color: 'orange' };
+  return { name: 'Default', color: 'toolbar' };
+}
 
 const CONTAINER_COLORS = [
   'blue',
@@ -28,17 +65,57 @@ interface ContainerMeta {
 async function getContainerMap(): Promise<Map<string, ContainerMeta>> {
   const map = new Map<string, ContainerMeta>();
   map.set('firefox-default', { name: 'Default', color: 'toolbar' });
+  map.set('chrome-default', { name: 'Chrome', color: 'blue' });
   try {
-    if (browser.contextualIdentities?.query) {
+    if (supportsFirefoxContainers()) {
       const identities = await browser.contextualIdentities.query({});
       for (const id of identities) {
         map.set(id.cookieStoreId, { name: id.name, color: id.color });
       }
     }
   } catch {
-    // Firefox Multi-Account Containers disabled or unavailable
+    // Containers unavailable
   }
   return map;
+}
+
+const EMAIL_FROM_TITLE_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/;
+
+async function ensureContentScriptInjected(tabId: number): Promise<boolean> {
+  try {
+    const chromeApi = (
+      globalThis as {
+        chrome?: {
+          scripting?: {
+            executeScript: (opts: {
+              target: { tabId: number; allFrames?: boolean };
+              files: string[];
+            }) => Promise<unknown>;
+          };
+        };
+      }
+    ).chrome;
+
+    if (chromeApi?.scripting?.executeScript) {
+      await chromeApi.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        files: ['content.js'],
+      });
+      await new Promise((r) => setTimeout(r, 200));
+      return true;
+    }
+    if (browser.scripting?.executeScript) {
+      await browser.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        files: ['content.js'],
+      });
+      await new Promise((r) => setTimeout(r, 200));
+      return true;
+    }
+  } catch {
+    // Tab may be discarded, restricted, or still loading
+  }
+  return false;
 }
 
 export async function queryTabAccountInfo(tabId: number): Promise<ContentAccountInfo | null> {
@@ -46,58 +123,102 @@ export async function queryTabAccountInfo(tabId: number): Promise<ContentAccount
     const info = (await browser.tabs.sendMessage(tabId, {
       type: 'DETECT_ACCOUNT',
     })) as ContentAccountInfo | undefined;
-    return info ?? null;
+    if (info) return info;
   } catch {
-    return null;
+    // Chrome does NOT auto-inject content scripts into tabs that were already open before loading/reloading the extension!
+    // Programmatically inject content.js on-demand and retry once.
+    const injected = await ensureContentScriptInjected(tabId);
+    if (injected) {
+      try {
+        const retryInfo = (await browser.tabs.sendMessage(tabId, {
+          type: 'DETECT_ACCOUNT',
+        })) as ContentAccountInfo | undefined;
+        if (retryInfo) return retryInfo;
+      } catch {
+        // Fallback below
+      }
+    }
   }
+  return null;
 }
 
 /**
- * Discovers all open Outlook tabs across all Firefox windows and Multi-Account Containers,
- * updates IndexedDB account records, and returns the sorted list of accounts.
- * Properly disambiguates 3, 5, 10+ simultaneous tabs even before email labels hydrate.
+ * Discovers all open supported mail tabs:
+ * - Firefox build: Outlook Web across all Firefox Multi-Account Containers
+ * - Chrome build: Gmail (including /mail/u/0, /u/1, /u/2...) and Zoho Mail tabs
  */
 export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
   const [tabs, containerMap, existingAccounts] = await Promise.all([
-    browser.tabs.query({ url: OUTLOOK_URL_PATTERNS }),
+    browser.tabs.query({ url: getActiveMailUrlPatterns() }),
     getContainerMap(),
     db.accounts.toArray(),
   ]);
 
   const seenOnlineKeys = new Set<string>();
   const today = getLocalDateString();
+  const useContainers = supportsFirefoxContainers();
 
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
-    const cookieStoreId = tab.cookieStoreId || 'firefox-default';
-    const container = containerMap.get(cookieStoreId) ?? {
-      name: cookieStoreId === 'firefox-default' ? 'Default' : cookieStoreId,
-      color: 'toolbar',
-    };
+    const provider: MailProvider = inferProviderFromUrl(tab.url);
+    const cookieStoreId = useContainers
+      ? tab.cookieStoreId || 'firefox-default'
+      : `chrome-${provider}`;
 
-    const info = await queryTabAccountInfo(tab.id);
-    let origin = 'https://outlook.live.com';
-    let host = 'outlook.live.com';
+    let info = await queryTabAccountInfo(tab.id);
+    const resolvedProvider: MailProvider = info?.provider || provider;
+
+    let origin =
+      resolvedProvider === 'gmail'
+        ? 'https://mail.google.com/mail/u/0'
+        : resolvedProvider === 'zoho'
+        ? 'https://mail.zoho.com'
+        : 'https://outlook.live.com';
+    let host = 'mail.google.com';
     try {
       if (tab.url) {
         const parsed = new URL(tab.url);
-        origin = parsed.origin;
         host = parsed.hostname;
+        if (resolvedProvider === 'gmail') {
+          const slotMatch = parsed.pathname.match(/^(\/mail\/u\/\d+)/);
+          origin = `${parsed.origin}${slotMatch ? slotMatch[1] : '/mail/u/0'}`;
+        } else {
+          origin = parsed.origin;
+        }
       }
     } catch {
       // ignore
+    }
+
+    // Fallback for Chrome Memory-Saver discarded tabs or still-hydrating mail tabs:
+    // if the tab URL is clearly an open Gmail/Zoho mailbox, extract email from tab.title!
+    if (!info && tab.url && !/accounts\.(google|zoho)\./i.test(tab.url)) {
+      const titleEmail = (tab.title ?? '').match(EMAIL_FROM_TITLE_RE)?.[0]?.toLowerCase();
+      if (resolvedProvider === 'gmail' || resolvedProvider === 'zoho') {
+        info = {
+          loggedIn: true,
+          email: titleEmail,
+          origin,
+          provider: resolvedProvider,
+        };
+      }
     }
 
     if (!info || !info.loggedIn) {
       continue;
     }
 
-    // Never collapse multiple unhydrated tabs onto one placeholder key — disambiguate by tabId
+    const badge = useContainers
+      ? containerMap.get(cookieStoreId) ?? {
+          name: cookieStoreId === 'firefox-default' ? 'Default' : cookieStoreId,
+          color: 'toolbar',
+        }
+      : providerDisplayBadge(resolvedProvider);
+
     const email = info.email || `tab-${tab.id}@${host}`;
     const accountKey = makeAccountKey(cookieStoreId, email);
     seenOnlineKeys.add(accountKey);
 
-    // If real email is now known, remove any stale tab-placeholder record for this exact tabId
     if (info.email) {
       const stalePlaceholderKey = makeAccountKey(cookieStoreId, `tab-${tab.id}@${host}`);
       if (stalePlaceholderKey !== accountKey) {
@@ -108,11 +229,12 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
     const prev = await db.accounts.get(accountKey);
     const updated: OutlookAccount = {
       accountKey,
+      provider: resolvedProvider,
       email,
       displayName: info.displayName || prev?.displayName || '',
       cookieStoreId,
-      containerName: container.name,
-      containerColor: container.color,
+      containerName: badge.name,
+      containerColor: badge.color,
       origin: info.origin || origin,
       lastTabId: tab.id,
       status: 'online',
@@ -125,7 +247,6 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
     await db.accounts.put(updated);
   }
 
-  // Mark previously known accounts whose tabs are no longer open as tab_closed
   for (const acc of existingAccounts) {
     if (!seenOnlineKeys.has(acc.accountKey) && acc.status === 'online') {
       await db.accounts.update(acc.accountKey, {
@@ -140,13 +261,30 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
 }
 
 /**
- * Creates a brand-new isolated Firefox Multi-Account Container and opens Outlook Mail in it
- * so users can run 3, 5, 10+ separate Outlook accounts concurrently.
+ * Firefox: Creates a new isolated Multi-Account Container with Outlook Mail.
+ * Chrome: Opens a fresh Gmail (/mail/u/N) or Zoho Mail tab so users can sign in to another account.
  */
 export async function createOutlookContainerAccount(
   requestedName?: string,
-  origin = 'https://outlook.live.com',
+  origin?: string,
 ): Promise<{ ok: boolean; containerName?: string; tabId?: number; error?: string }> {
+  if (isChromeBuild()) {
+    const targetUrl =
+      origin === 'zoho'
+        ? 'https://mail.zoho.com/'
+        : 'https://accounts.google.com/AccountChooser?continue=https://mail.google.com/mail/';
+    try {
+      const tab = await browser.tabs.create({ url: targetUrl, active: true });
+      return {
+        ok: true,
+        containerName: origin === 'zoho' ? 'Zoho Mail' : 'Gmail',
+        tabId: tab.id,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   if (!browser.contextualIdentities?.create) {
     return {
       ok: false,
@@ -167,7 +305,7 @@ export async function createOutlookContainerAccount(
       icon: 'briefcase',
     });
 
-    const mailUrl = `${origin.replace(/\/+$/, '')}/mail/`;
+    const mailUrl = `${(origin || 'https://outlook.live.com').replace(/\/+$/, '')}/mail/`;
     const tab = await browser.tabs.create({
       url: mailUrl,
       active: true,
@@ -184,20 +322,21 @@ export async function createOutlookContainerAccount(
 }
 
 /**
- * Resolves a live, verified tabId for a specific Outlook accountKey.
- * Strictly matches both cookieStoreId and detected mailbox email.
+ * Resolves a live, verified tabId for a specific accountKey across Firefox containers or Chrome tabs.
  */
 export async function resolveAccountTabId(accountKey: string): Promise<number | null> {
   const account = await db.accounts.get(accountKey);
   if (!account) return null;
 
+  const useContainers = supportsFirefoxContainers();
   const isPlaceholderEmail = /^tab-\d+@/.test(account.email);
 
-  // Fast check: try cached lastTabId first
   if (account.lastTabId !== undefined) {
     try {
       const tab = await browser.tabs.get(account.lastTabId);
-      if (tab && (tab.cookieStoreId || 'firefox-default') === account.cookieStoreId) {
+      const containerMatches =
+        !useContainers || (tab.cookieStoreId || 'firefox-default') === account.cookieStoreId;
+      if (tab && containerMatches) {
         const info = await queryTabAccountInfo(account.lastTabId);
         if (
           info?.loggedIn &&
@@ -213,12 +352,14 @@ export async function resolveAccountTabId(accountKey: string): Promise<number | 
     }
   }
 
-  // Full scan of matching container tabs
-  const tabs = await browser.tabs.query({
-    url: OUTLOOK_URL_PATTERNS,
-    cookieStoreId: account.cookieStoreId,
-  });
+  const queryInfo: browser.Tabs.QueryQueryInfoType = {
+    url: getActiveMailUrlPatterns(),
+  };
+  if (useContainers && account.cookieStoreId) {
+    queryInfo.cookieStoreId = account.cookieStoreId;
+  }
 
+  const tabs = await browser.tabs.query(queryInfo);
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
     const info = await queryTabAccountInfo(tab.id);
@@ -246,8 +387,8 @@ export async function resolveAccountTabId(accountKey: string): Promise<number | 
 }
 
 /**
- * Reopens an Outlook account's tab in the background in its exact original Firefox Container,
- * never stealing focus from the user's current tab.
+ * Reopens an account's mail tab in the background (never stealing focus).
+ * On Firefox, preserves the exact cookieStoreId container; on Chrome, preserves Gmail /u/N or Zoho origin.
  */
 export async function reopenAccountTabInBackground(
   accountKey: string,
@@ -258,16 +399,29 @@ export async function reopenAccountTabInBackground(
     return { ok: false, error: 'Account not found.' };
   }
 
-  const mailUrl = `${account.origin.replace(/\/+$/, '')}/mail/`;
+  const mailUrl =
+    account.provider === 'gmail'
+      ? `${account.origin.replace(/\/+$/, '')}/#inbox`
+      : account.provider === 'zoho'
+      ? `${account.origin.replace(/\/+$/, '')}/zm/`
+      : `${account.origin.replace(/\/+$/, '')}/mail/`;
+
+  const useCookieStore =
+    supportsFirefoxContainers() &&
+    account.cookieStoreId &&
+    account.cookieStoreId !== 'firefox-default' &&
+    !account.cookieStoreId.startsWith('chrome-');
 
   try {
     if (dedicatedWindow) {
-      const win = await browser.windows.create({
+      const createOpts: Record<string, unknown> = {
         url: mailUrl,
         focused: false,
-        cookieStoreId:
-          account.cookieStoreId !== 'firefox-default' ? account.cookieStoreId : undefined,
-      } as browser.Windows.CreateCreateDataType);
+      };
+      if (useCookieStore) createOpts.cookieStoreId = account.cookieStoreId;
+      const win = await browser.windows.create(
+        createOpts as browser.Windows.CreateCreateDataType,
+      );
       const tabId = win.tabs?.[0]?.id;
       if (tabId !== undefined) {
         await db.accounts.update(accountKey, { lastTabId: tabId, updatedAt: Date.now() });
@@ -275,12 +429,12 @@ export async function reopenAccountTabInBackground(
       return { ok: true, tabId };
     }
 
-    const tab = await browser.tabs.create({
+    const tabOpts: Record<string, unknown> = {
       url: mailUrl,
       active: false,
-      cookieStoreId:
-        account.cookieStoreId !== 'firefox-default' ? account.cookieStoreId : undefined,
-    });
+    };
+    if (useCookieStore) tabOpts.cookieStoreId = account.cookieStoreId;
+    const tab = await browser.tabs.create(tabOpts as browser.Tabs.CreateCreatePropertiesType);
 
     if (tab.id !== undefined) {
       await db.accounts.update(accountKey, { lastTabId: tab.id, updatedAt: Date.now() });

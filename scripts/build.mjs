@@ -1,24 +1,42 @@
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ensureIcons } from './generate-icons.mjs';
 
 const root = process.cwd();
-const distDir = resolve(root, 'dist');
 
-async function main() {
+function parseTargets() {
+  const arg = process.argv.find((a) => a.startsWith('--target='));
+  const val = arg ? arg.slice('--target='.length).toLowerCase() : 'firefox';
+  if (val === 'all') return ['firefox', 'chrome'];
+  if (val === 'chrome') return ['chrome'];
+  return ['firefox'];
+}
+
+async function buildTarget(target) {
+  const isChrome = target === 'chrome';
+  const outDir = resolve(root, isChrome ? 'dist-chrome' : 'dist');
+  const manifestSrc = isChrome
+    ? resolve(root, 'manifests/manifest.chrome.json')
+    : resolve(root, 'public/manifest.json');
+
   ensureIcons(resolve(root, 'public/icons'));
 
-  // 1. Build UI pages (dashboard.html, popup.html) + copy public/ (manifest.json + icons)
+  const defineVars = {
+    __MAILMATE_TARGET__: JSON.stringify(target),
+  };
+
+  // 1. Build UI pages (dashboard.html, popup.html)
   await build({
     configFile: false,
     root,
     base: './',
     plugins: [react()],
     publicDir: resolve(root, 'public'),
+    define: defineVars,
     build: {
-      outDir: distDir,
+      outDir,
       emptyOutDir: true,
       sourcemap: false,
       rollupOptions: {
@@ -30,13 +48,17 @@ async function main() {
     },
   });
 
-  // 2. Build self-contained IIFE background.js
+  // Ensure the exact target manifest.json is written into outDir
+  copyFileSync(manifestSrc, resolve(outDir, 'manifest.json'));
+
+  // 2. Build self-contained IIFE background.js (works as Firefox event script & Chrome MV3 service worker)
   await build({
     configFile: false,
     root,
     publicDir: false,
+    define: defineVars,
     build: {
-      outDir: distDir,
+      outDir,
       emptyOutDir: false,
       sourcemap: false,
       lib: {
@@ -59,8 +81,9 @@ async function main() {
     configFile: false,
     root,
     publicDir: false,
+    define: defineVars,
     build: {
-      outDir: distDir,
+      outDir,
       emptyOutDir: false,
       sourcemap: false,
       lib: {
@@ -78,18 +101,29 @@ async function main() {
     },
   });
 
-  // 4. Copy pdfjs-dist worker locally for Firefox MV3 CSP compliance
+  // 4. Copy pdfjs-dist worker locally for MV3 CSP compliance
   const workerCandidates = [
     resolve(root, 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs'),
     resolve(root, 'node_modules/pdfjs-dist/build/pdf.worker.mjs'),
   ];
   const workerSrc = workerCandidates.find((p) => existsSync(p));
   if (workerSrc) {
-    mkdirSync(distDir, { recursive: true });
-    copyFileSync(workerSrc, resolve(distDir, 'pdf.worker.min.mjs'));
+    mkdirSync(outDir, { recursive: true });
+    copyFileSync(workerSrc, resolve(outDir, 'pdf.worker.min.mjs'));
   }
 
-  console.log('\nMailMate for Outlook built successfully -> dist/');
+  // Remove any stray unused files if needed
+  const unusedManifest = resolve(outDir, 'manifest.chrome.json');
+  if (existsSync(unusedManifest)) rmSync(unusedManifest);
+
+  console.log(`\nMailMate (${target}) built successfully -> ${isChrome ? 'dist-chrome/' : 'dist/'}`);
+}
+
+async function main() {
+  const targets = parseTargets();
+  for (const t of targets) {
+    await buildTarget(t);
+  }
 }
 
 main().catch((err) => {

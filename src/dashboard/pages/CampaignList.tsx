@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Campaign, LiveRunnerSnapshot, OutlookAccount } from '../../shared/types';
 import { formatDuration } from '../../shared/intervalPresets';
+import { getSupportedProvidersLabel } from '../../shared/platform';
 
 interface CampaignListProps {
   campaigns: Campaign[];
@@ -68,8 +69,8 @@ export const CampaignList: React.FC<CampaignListProps> = ({
         <div>
           <h1 className="text-xl font-bold text-slate-900">Campaigns</h1>
           <p className="text-xs text-slate-500">
-            Start a new campaign or continue an existing one. Each Outlook account runs in its own
-            isolated background queue.
+            Start a new campaign or continue an existing one. Each {getSupportedProvidersLabel()}{' '}
+            account runs in its own isolated background queue.
           </p>
         </div>
         <button
@@ -86,8 +87,9 @@ export const CampaignList: React.FC<CampaignListProps> = ({
         <div className="bg-white rounded-xl border border-dashed border-slate-300 p-12 text-center space-y-3">
           <div className="text-base font-semibold text-slate-800">No campaigns yet</div>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Create your first campaign, pick an Outlook account, import contacts from Excel/CSV or
-            resumes, choose Normal or Tailor Mode, and let MailMate send in the background.
+            Create your first campaign, pick a {getSupportedProvidersLabel()} account, import
+            contacts from Excel/CSV or resumes, choose Normal or Tailor Mode, and let MailMate send
+            in the background.
           </p>
           <button
             type="button"

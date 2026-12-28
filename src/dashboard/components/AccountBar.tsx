@@ -11,6 +11,7 @@ import {
   PauseCircle,
 } from 'lucide-react';
 import type { LiveRunnerSnapshot, OutlookAccount } from '../../shared/types';
+import { getSupportedProvidersLabel, isChromeBuild } from '../../shared/platform';
 
 interface AccountBarProps {
   accounts: OutlookAccount[];
@@ -18,7 +19,7 @@ interface AccountBarProps {
   selectedAccountKey: string; // 'ALL' or specific accountKey
   onSelectAccount: (key: string) => void;
   onRefresh: () => void;
-  onCreateContainer: () => void;
+  onCreateContainer: (provider?: 'gmail' | 'zoho') => void;
   onPauseAll: () => void;
   onReopenTab: (accountKey: string, dedicatedWindow?: boolean) => void;
   refreshing: boolean;
@@ -49,6 +50,8 @@ export const AccountBar: React.FC<AccountBarProps> = ({
 }) => {
   const runnerByAccount = new Map(runners.map((r) => [r.accountKey, r]));
   const activeCount = runners.filter((r) => r.status === 'running').length;
+  const chrome = isChromeBuild();
+  const providersLabel = getSupportedProvidersLabel();
 
   return (
     <div className="bg-white border-b border-slate-200 px-6 py-3">
@@ -56,7 +59,7 @@ export const AccountBar: React.FC<AccountBarProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 mr-1">
             <Layers className="w-3.5 h-3.5" />
-            Outlook Accounts
+            {providersLabel} Accounts
           </span>
 
           <button
@@ -124,7 +127,9 @@ export const AccountBar: React.FC<AccountBarProps> = ({
           {accounts.length === 0 && (
             <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full flex items-center gap-1.5">
               <Mail className="w-3.5 h-3.5" />
-              Open Outlook Web in Firefox tabs/containers, or click + New Container
+              {chrome
+                ? 'Open Gmail or Zoho Mail in Chrome tabs, then click Scan Tabs'
+                : 'Open Outlook Web in Firefox tabs/containers, or click + New Container'}
             </span>
           )}
         </div>
@@ -134,21 +139,42 @@ export const AccountBar: React.FC<AccountBarProps> = ({
             <button
               onClick={onPauseAll}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
-              title="Pause all concurrently running Outlook accounts"
+              title="Pause all concurrently running mail accounts"
             >
               <PauseCircle className="w-3.5 h-3.5" />
               Pause All ({activeCount})
             </button>
           )}
 
-          <button
-            onClick={onCreateContainer}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100"
-            title="Create a new isolated Firefox Multi-Account Container and open Outlook Mail in it"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            New Container
-          </button>
+          {chrome ? (
+            <>
+              <button
+                onClick={() => onCreateContainer('gmail')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                title="Open another Gmail account in a new tab"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Gmail
+              </button>
+              <button
+                onClick={() => onCreateContainer('zoho')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-100"
+                title="Open Zoho Mail in a new tab"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Zoho
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => onCreateContainer()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100"
+              title="Create a new isolated Firefox Multi-Account Container and open Outlook Mail in it"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              New Container
+            </button>
+          )}
 
           <button
             onClick={onRefresh}

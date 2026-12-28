@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { AppSettings, OutlookAccount, SenderProfile, XPIKIModelInfo } from '../../shared/types';
 import { loadSettings, saveSettings } from '../../shared/settings';
+import { getSupportedProvidersLabel } from '../../shared/platform';
 import { db } from '../../shared/db';
 import { bgApi } from '../api';
 
@@ -323,7 +324,8 @@ export const Settings: React.FC<SettingsProps> = ({ accounts, onAccountsChanged 
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Max Concurrent Outlook Accounts ({settings.behavior.maxConcurrentAccounts ?? 10})
+              Max Concurrent {getSupportedProvidersLabel()} Accounts (
+              {settings.behavior.maxConcurrentAccounts ?? 10})
             </label>
             <input
               type="range"

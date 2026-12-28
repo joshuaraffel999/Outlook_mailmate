@@ -1,3 +1,5 @@
+export type MailProvider = 'outlook' | 'gmail' | 'zoho';
+
 export type AccountStatus = 'online' | 'tab_closed' | 'needs_login';
 
 export type CampaignStatus = 'draft' | 'running' | 'paused' | 'completed' | 'stopped';
@@ -74,6 +76,7 @@ export interface SenderProfile {
 export interface OutlookAccount {
   /** Deterministic unique key: `${cookieStoreId}::${email.toLowerCase()}` */
   accountKey: string;
+  provider?: MailProvider;
   email: string;
   displayName: string;
   cookieStoreId: string;
@@ -258,6 +261,7 @@ export interface ContentAccountInfo {
   email?: string;
   displayName?: string;
   origin: string;
+  provider?: MailProvider;
 }
 
 export interface ContentSendResult {

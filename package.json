@@ -1,12 +1,15 @@
 {
   "name": "mailmate-for-outlook",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
-  "description": "Mozilla Firefox extension for automated Outlook email campaigns with multi-account isolation and XPIKI AI tailoring.",
+  "description": "Multi-browser email campaign automation extension: MailMate for Outlook (Firefox) and MailMate for Gmail & Zoho Mail (Chrome), with multi-account isolation and XPIKI AI tailoring.",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs --target=firefox",
+    "build:firefox": "node scripts/build.mjs --target=firefox",
+    "build:chrome": "node scripts/build.mjs --target=chrome",
+    "build:all": "node scripts/build.mjs --target=all",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"

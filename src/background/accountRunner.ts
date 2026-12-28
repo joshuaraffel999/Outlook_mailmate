@@ -207,7 +207,7 @@ export class MultiAccountRunnerManager {
       campaignId,
       accountKey: readyAccounts[0].accountKey,
       level: 'info',
-      message: `Campaign started across ${readyAccounts.length} Outlook account(s) (${campaign.deliveryMode}, ${campaign.composeMode}, dryRun=${campaign.scheduleConfig.dryRunMode}).`,
+      message: `Campaign started across ${readyAccounts.length} mail account(s) (${campaign.deliveryMode}, ${campaign.composeMode}, dryRun=${campaign.scheduleConfig.dryRunMode}).`,
     });
 
     // Launch all assigned account runners concurrently with a gentle 2.5s stagger per extra account

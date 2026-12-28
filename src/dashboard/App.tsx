@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mail, Settings as SettingsIcon, LayoutList } from 'lucide-react';
 import type { Campaign, LiveRunnerSnapshot, OutlookAccount } from '../shared/types';
 import { db, deleteCampaignCascade, duplicateCampaign } from '../shared/db';
+import { getAppDisplayName } from '../shared/platform';
 import { bgApi } from './api';
 import { AccountBar } from './components/AccountBar';
 import { CampaignList } from './pages/CampaignList';
@@ -108,6 +109,7 @@ export const App: React.FC = () => {
 
   // Initial deep-link routing & one-time discovery
   useEffect(() => {
+    document.title = `${getAppDisplayName()} — Campaign Manager`;
     const hash = window.location.hash.replace(/^#/, '');
     if (hash === 'settings') setView({ name: 'settings' });
     else if (hash.startsWith('monitor/')) {
@@ -159,8 +161,8 @@ export const App: React.FC = () => {
     setTimeout(() => void refreshAccounts(), 1500);
   };
 
-  const handleCreateContainer = async () => {
-    const res = await bgApi.createOutlookContainer();
+  const handleCreateContainer = async (provider?: 'gmail' | 'zoho') => {
+    const res = await bgApi.createOutlookContainer(undefined, provider);
     if (!res.ok && res.error) {
       window.alert(res.error);
       return;
@@ -187,7 +189,7 @@ export const App: React.FC = () => {
               <Mail className="w-4 h-4 text-white" />
             </div>
             <div>
-              <div className="text-sm font-bold leading-tight">MailMate for Outlook</div>
+              <div className="text-sm font-bold leading-tight">{getAppDisplayName()}</div>
               <div className="text-[11px] text-slate-400">
                 Multi-Account Background Campaign Automation • XPIKI AI
               </div>
@@ -230,7 +232,7 @@ export const App: React.FC = () => {
         selectedAccountKey={selectedAccountKey}
         onSelectAccount={setSelectedAccountKey}
         onRefresh={() => void refreshAccounts()}
-        onCreateContainer={() => void handleCreateContainer()}
+        onCreateContainer={(p) => void handleCreateContainer(p)}
         onPauseAll={() => void handlePauseAll()}
         onReopenTab={(k, dedicated) => void handleReopenTab(k, dedicated)}
         refreshing={refreshingAccounts}
