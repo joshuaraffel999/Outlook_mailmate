@@ -1,4 +1,5 @@
 import type { ContentAccountInfo, ContentSendResult, SendEmailPayload } from '../../shared/types';
+import { isPlaceholderEmail } from '../../shared/platform';
 import { delayMs, isElementVisible, waitForElement, waitUntil } from '../outlookSelectors';
 
 const EMAIL_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/;
@@ -448,7 +449,7 @@ export async function sendEmailInGmailTab(payload: SendEmailPayload): Promise<Co
         error: 'Gmail tab is not signed in. Sign in and resume the campaign.',
       };
     }
-    const expectedIsPlaceholder = /^tab-\d+@/i.test((payload.expectedEmail ?? '').trim());
+    const expectedIsPlaceholder = isPlaceholderEmail(payload.expectedEmail);
     if (
       payload.expectedEmail &&
       !expectedIsPlaceholder &&

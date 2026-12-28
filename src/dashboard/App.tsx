@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mail, Settings as SettingsIcon, LayoutList } from 'lucide-react';
 import type { Campaign, LiveRunnerSnapshot, OutlookAccount } from '../shared/types';
 import { db, deleteCampaignCascade, duplicateCampaign } from '../shared/db';
-import { getAppDisplayName } from '../shared/platform';
+import { getAppDisplayName, isAllowedProviderForBuild } from '../shared/platform';
 import { bgApi } from './api';
 import { AccountBar } from './components/AccountBar';
 import { CampaignList } from './pages/CampaignList';
@@ -52,15 +52,22 @@ export const App: React.FC = () => {
   const runSigRef = useRef('');
 
   const loadLocalData = useCallback(async (force = false) => {
-    const [accs, cmps] = await Promise.all([
+    const [rawAccs, cmps] = await Promise.all([
       db.accounts.orderBy('updatedAt').reverse().toArray(),
       db.campaigns.orderBy('updatedAt').reverse().toArray(),
     ]);
+
+    const accs = rawAccs.filter(
+      (a) => isAllowedProviderForBuild(a.provider) && a.status === 'online',
+    );
 
     const nextAccSig = accountsSignature(accs);
     if (force || nextAccSig !== accSigRef.current) {
       accSigRef.current = nextAccSig;
       setAccounts(accs);
+      setSelectedAccountKey((prev) =>
+        prev === 'ALL' || accs.some((a) => a.accountKey === prev) ? prev : 'ALL',
+      );
     }
 
     const nextCmpSig = campaignsSignature(cmps);
@@ -75,8 +82,14 @@ export const App: React.FC = () => {
     try {
       const res = await bgApi.discoverAccounts();
       if (res.ok && res.accounts) {
-        accSigRef.current = accountsSignature(res.accounts);
-        setAccounts(res.accounts);
+        const onlineOnly = res.accounts.filter(
+          (a) => isAllowedProviderForBuild(a.provider) && a.status === 'online',
+        );
+        accSigRef.current = accountsSignature(onlineOnly);
+        setAccounts(onlineOnly);
+        setSelectedAccountKey((prev) =>
+          prev === 'ALL' || onlineOnly.some((a) => a.accountKey === prev) ? prev : 'ALL',
+        );
       } else {
         await loadLocalData(true);
       }

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.2 (2026-12-28)
+
+### Fixed
+- **Show Only Currently Open Mail Tabs**: `discoverOutlookAccounts()` and the dashboard now display **only currently open (`online`) tabs** — closed accounts no longer linger in the Account Bar, Campaign Wizard, Popup, or Settings, and closing a tab immediately removes it via `tabs.onRemoved`.
+- **Single Account per Mail Session (No Duplicate Zoho/Gmail Tabs)**: Replaced volatile `tab-<tabId>@host` fallback keys with deterministic session-scoped keys (`zoho-account@zoho.<region>`, `gmail-u<N>@mail.google.com`, `outlook-account@<host>`), automatically deduplicating multiple Zoho Workplace/Mail tabs across Chrome windows into **1 account**, cleaning up legacy `tab-*` zombies, and migrating saved campaigns & sender profiles seamlessly.
+- **Zoho Mail Tab Priority & Email Detection**: Always prefers a live Zoho Mail (`mail.zoho.*`) tab over a Zoho Workplace Dashboard (`workplace.zoho.*`) tab when binding or sending, and expands Zoho email detection across `<meta>` tags, header selectors, and `localStorage`/`sessionStorage`.
+
 ## v1.3.1 (2026-12-28)
 
 ### Fixed

@@ -1,6 +1,6 @@
 {
   "name": "mailmate-for-outlook",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "private": true,
   "type": "module",
   "description": "Multi-browser email campaign automation extension: MailMate for Outlook (Firefox) and MailMate for Gmail & Zoho Mail (Chrome), with multi-account isolation and XPIKI AI tailoring.",

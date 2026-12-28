@@ -361,5 +361,44 @@ describe('Chrome providers: Gmail and Zoho Mail adapters', () => {
     });
 
     expect(res).toEqual({ ok: true, mode: 'off' });
+
+    const res2 = await sendEmailInZohoTab({
+      expectedEmail: 'zoho-account@zoho.com',
+      to: ['recipient2@example.com'],
+      subject: 'Deterministic Fallback Safety Check',
+      bodyHtml: '<div>Hello 2</div>',
+      bodyText: 'Hello 2',
+      dryRunMode: 'off',
+    });
+
+    expect(res2).toEqual({ ok: true, mode: 'off' });
+  });
+
+  it('detects Zoho email from plain-string and JSON localStorage values', () => {
+    const data = new Map<string, string>([['zm_user_email', 'ren@trainerbridge.org']]);
+    const stubStorage: Storage = {
+      get length() {
+        return data.size;
+      },
+      clear: () => data.clear(),
+      getItem: (k: string) => data.get(k) ?? null,
+      key: (i: number) => Array.from(data.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        data.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        data.set(k, v);
+      },
+    };
+    const prev = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: stubStorage });
+    try {
+      const detected = detectZohoAccount();
+      expect(detected.loggedIn).toBe(true);
+      expect(detected.email).toBe('ren@trainerbridge.org');
+    } finally {
+      if (prev) Object.defineProperty(window, 'localStorage', prev);
+      else delete (window as unknown as Record<string, unknown>).localStorage;
+    }
   });
 });

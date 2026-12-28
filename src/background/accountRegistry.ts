@@ -1,7 +1,13 @@
 import browser from 'webextension-polyfill';
 import type { ContentAccountInfo, MailProvider, OutlookAccount } from '../shared/types';
 import { db, defaultSenderProfile, getLocalDateString, makeAccountKey } from '../shared/db';
-import { isAllowedProviderForBuild, isChromeBuild, isPlaceholderEmail } from '../shared/platform';
+import {
+  isAllowedProviderForBuild,
+  isChromeBuild,
+  isPlaceholderEmail,
+  makeFallbackAccountEmail,
+  normalizeZohoRegionHost,
+} from '../shared/platform';
 
 export const OUTLOOK_URL_PATTERNS = [
   'https://outlook.live.com/*',
@@ -153,10 +159,57 @@ export async function queryTabAccountInfo(tabId: number): Promise<ContentAccount
   return null;
 }
 
+interface DiscoveredCandidate {
+  tabId: number;
+  provider: MailProvider;
+  cookieStoreId: string;
+  sessionGroupKey: string;
+  host: string;
+  origin: string;
+  realEmail?: string;
+  displayName?: string;
+  badge: ContainerMeta;
+  score: number;
+}
+
+function buildSessionGroupKey(
+  provider: MailProvider,
+  cookieStoreId: string,
+  host: string,
+  origin: string,
+): string {
+  if (provider === 'zoho') {
+    return `${cookieStoreId}::zoho::${normalizeZohoRegionHost(host)}`;
+  }
+  if (provider === 'gmail') {
+    return `${cookieStoreId}::gmail::${origin.toLowerCase()}`;
+  }
+  return `${cookieStoreId}::outlook::${host.toLowerCase()}`;
+}
+
+function scoreDiscoveredTab(
+  tab: browser.Tabs.Tab,
+  info: ContentAccountInfo,
+  provider: MailProvider,
+  effectiveOrigin: string,
+): number {
+  let score = 0;
+  if (info.email && !isPlaceholderEmail(info.email)) score += 100;
+  if (provider === 'zoho' && /(?:^|\/\/)mail\.zoho\./i.test(effectiveOrigin)) score += 60;
+  if (!tab.discarded) score += 25;
+  if (tab.status === 'complete') score += 10;
+  if (tab.active) score += 5;
+  return score;
+}
+
 /**
  * Discovers all open supported mail tabs:
  * - Firefox build: Outlook Web across all Firefox Multi-Account Containers
  * - Chrome build: Gmail (including /mail/u/0, /u/1, /u/2...) and Zoho Mail tabs
+ *
+ * Multiple tabs belonging to the same browser login session (e.g. multiple Zoho Workplace /
+ * Zoho Mail tabs across Chrome windows, or multiple tabs on Gmail /mail/u/0) are deduplicated
+ * into ONE account, preferring the tab with the live Mail UI (`mail.zoho.*`) over dashboards.
  */
 export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
   const [tabs, containerMap, existingAccounts] = await Promise.all([
@@ -165,12 +218,12 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
     db.accounts.toArray(),
   ]);
 
-  const seenOnlineKeys = new Set<string>();
   const seenTabIds = new Set<number>();
-  const resolvedCookieStoresWithEmail = new Set<string>();
+  const candidates: DiscoveredCandidate[] = [];
   const today = getLocalDateString();
   const useContainers = supportsFirefoxContainers();
 
+  // Phase 1: Inspect every matching open tab once
   for (const tab of tabs) {
     if (tab.id === undefined || seenTabIds.has(tab.id)) continue;
     const provider = inferProviderFromUrl(tab.url);
@@ -192,7 +245,12 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
         : resolvedProvider === 'zoho'
         ? 'https://mail.zoho.com'
         : 'https://outlook.live.com';
-    let host = 'mail.google.com';
+    let host =
+      resolvedProvider === 'gmail'
+        ? 'mail.google.com'
+        : resolvedProvider === 'zoho'
+        ? 'zoho.com'
+        : 'outlook.live.com';
     try {
       if (tab.url) {
         const parsed = new URL(tab.url);
@@ -233,43 +291,112 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
         }
       : providerDisplayBadge(resolvedProvider);
 
+    const effectiveOrigin = info.origin || origin;
     const realEmail =
       info.email && !isPlaceholderEmail(info.email) ? info.email.trim().toLowerCase() : undefined;
-    const email = realEmail || `tab-${tab.id}@${host}`;
-    const accountKey = makeAccountKey(cookieStoreId, email);
-    seenOnlineKeys.add(accountKey);
+    const sessionGroupKey = buildSessionGroupKey(resolvedProvider, cookieStoreId, host, origin);
 
-    if (realEmail) {
-      resolvedCookieStoresWithEmail.add(cookieStoreId);
-      // Remove any stale placeholder tied to this tab ID or host
-      const stalePlaceholderKey = makeAccountKey(cookieStoreId, `tab-${tab.id}@${host}`);
-      if (stalePlaceholderKey !== accountKey) {
-        await db.accounts.delete(stalePlaceholderKey);
-      }
-      for (const acc of existingAccounts) {
-        if (
-          isPlaceholderEmail(acc.email) &&
-          (acc.lastTabId === tab.id || acc.cookieStoreId === cookieStoreId) &&
-          acc.accountKey !== accountKey
-        ) {
-          await db.accounts.delete(acc.accountKey);
-        }
-      }
+    candidates.push({
+      tabId: tab.id,
+      provider: resolvedProvider,
+      cookieStoreId,
+      sessionGroupKey,
+      host,
+      origin: effectiveOrigin,
+      realEmail,
+      displayName: info.displayName?.trim() || undefined,
+      badge,
+      score: scoreDiscoveredTab(tab, info, resolvedProvider, effectiveOrigin),
+    });
+  }
+
+  // Phase 2: Propagate any real email detected in a session group to sibling tabs of that session
+  const realEmailBySessionGroup = new Map<string, string>();
+  const displayNameBySessionGroup = new Map<string, string>();
+  for (const c of candidates) {
+    if (c.realEmail && !realEmailBySessionGroup.has(c.sessionGroupKey)) {
+      realEmailBySessionGroup.set(c.sessionGroupKey, c.realEmail);
+    }
+    if (c.displayName && !displayNameBySessionGroup.has(c.sessionGroupKey)) {
+      displayNameBySessionGroup.set(c.sessionGroupKey, c.displayName);
+    }
+  }
+
+  // Phase 3: Deduplicate to a single highest-scoring tab per accountKey
+  const bestByAccountKey = new Map<
+    string,
+    { candidate: DiscoveredCandidate; email: string; displayName: string }
+  >();
+  const winningKeyByCookieStore = new Map<string, string>();
+
+  for (const c of candidates) {
+    const resolvedRealEmail = c.realEmail || realEmailBySessionGroup.get(c.sessionGroupKey);
+    const email =
+      resolvedRealEmail || makeFallbackAccountEmail(c.provider, c.host, c.origin);
+    const accountKey = makeAccountKey(c.cookieStoreId, email);
+    const displayName = c.displayName || displayNameBySessionGroup.get(c.sessionGroupKey) || '';
+
+    const existing = bestByAccountKey.get(accountKey);
+    if (!existing || c.score > existing.candidate.score) {
+      bestByAccountKey.set(accountKey, {
+        candidate: c,
+        email,
+        displayName: displayName || existing?.displayName || '',
+      });
+    } else if (!existing.displayName && displayName) {
+      existing.displayName = displayName;
+    }
+  }
+
+  const seenOnlineKeys = new Set<string>();
+  const retiredPlaceholderKeys = new Map<string, string>(); // oldKey -> replacementKey
+
+  // Upsert winning deduplicated accounts
+  for (const [accountKey, entry] of bestByAccountKey.entries()) {
+    seenOnlineKeys.add(accountKey);
+    if (!winningKeyByCookieStore.has(entry.candidate.cookieStoreId)) {
+      winningKeyByCookieStore.set(entry.candidate.cookieStoreId, accountKey);
     }
 
     const prev = await db.accounts.get(accountKey);
+    // If migrating from a retired placeholder in the same cookieStoreId, preserve its senderProfile
+    const legacyPlaceholder = !prev
+      ? existingAccounts.find(
+          (acc) =>
+            isPlaceholderEmail(acc.email) &&
+            acc.cookieStoreId === entry.candidate.cookieStoreId &&
+            acc.accountKey !== accountKey,
+        )
+      : undefined;
+
+    const inheritedProfile = legacyPlaceholder?.senderProfile
+      ? {
+          ...legacyPlaceholder.senderProfile,
+          email:
+            legacyPlaceholder.senderProfile.email &&
+            !isPlaceholderEmail(legacyPlaceholder.senderProfile.email)
+              ? legacyPlaceholder.senderProfile.email
+              : isPlaceholderEmail(entry.email)
+              ? ''
+              : entry.email,
+        }
+      : undefined;
+
     const updated: OutlookAccount = {
       accountKey,
-      provider: resolvedProvider,
-      email,
-      displayName: info.displayName || prev?.displayName || '',
-      cookieStoreId,
-      containerName: badge.name,
-      containerColor: badge.color,
-      origin: info.origin || origin,
-      lastTabId: tab.id,
+      provider: entry.candidate.provider,
+      email: entry.email,
+      displayName: entry.displayName || prev?.displayName || '',
+      cookieStoreId: entry.candidate.cookieStoreId,
+      containerName: entry.candidate.badge.name,
+      containerColor: entry.candidate.badge.color,
+      origin: entry.candidate.origin,
+      lastTabId: entry.candidate.tabId,
       status: 'online',
-      senderProfile: prev?.senderProfile ?? defaultSenderProfile(email, info.displayName || ''),
+      senderProfile:
+        prev?.senderProfile ??
+        inheritedProfile ??
+        defaultSenderProfile(isPlaceholderEmail(entry.email) ? '' : entry.email, entry.displayName),
       dailySentCount: prev && prev.dailyCountDate === today ? prev.dailySentCount : 0,
       dailyCountDate: today,
       updatedAt: Date.now(),
@@ -278,18 +405,18 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
     await db.accounts.put(updated);
   }
 
+  // Phase 4: Clean up disallowed accounts, stale/legacy placeholders, and closed tabs
   for (const acc of existingAccounts) {
-    // Delete accounts belonging to the other browser build's providers
     if (!isAllowedProviderForBuild(acc.provider)) {
       await db.accounts.delete(acc.accountKey);
       continue;
     }
-    // Never keep stale synthetic tab-<id>@host placeholders around as tab_closed zombies
     if (isPlaceholderEmail(acc.email)) {
-      if (
-        !seenOnlineKeys.has(acc.accountKey) ||
-        resolvedCookieStoresWithEmail.has(acc.cookieStoreId)
-      ) {
+      if (!seenOnlineKeys.has(acc.accountKey)) {
+        const replacement = winningKeyByCookieStore.get(acc.cookieStoreId);
+        if (replacement && replacement !== acc.accountKey) {
+          retiredPlaceholderKeys.set(acc.accountKey, replacement);
+        }
         await db.accounts.delete(acc.accountKey);
       }
       continue;
@@ -303,8 +430,48 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
     }
   }
 
+  // Seamlessly migrate any saved campaigns referencing deleted legacy tab-<id> placeholders
+  if (retiredPlaceholderKeys.size > 0) {
+    const campaigns = await db.campaigns.toArray();
+    for (const c of campaigns) {
+      const nextPrimary = retiredPlaceholderKeys.get(c.accountKey) ?? c.accountKey;
+      const nextList = c.accountKeys
+        ? Array.from(new Set(c.accountKeys.map((k) => retiredPlaceholderKeys.get(k) ?? k)))
+        : undefined;
+      const changed =
+        nextPrimary !== c.accountKey ||
+        JSON.stringify(nextList ?? []) !== JSON.stringify(c.accountKeys ?? []);
+      if (changed) {
+        await db.campaigns.update(c.id, {
+          accountKey: nextPrimary,
+          ...(nextList ? { accountKeys: nextList } : {}),
+          updatedAt: Date.now(),
+        });
+      }
+    }
+  }
+
   const all = await db.accounts.orderBy('updatedAt').reverse().toArray();
-  return all.filter((acc) => isAllowedProviderForBuild(acc.provider));
+  return all.filter((acc) => isAllowedProviderForBuild(acc.provider) && acc.status === 'online');
+}
+
+/**
+ * Immediately marks/cleans up any account bound to a tab that was just closed so UI only shows open tabs.
+ */
+export async function markAccountTabClosed(tabId: number): Promise<void> {
+  const all = await db.accounts.toArray();
+  for (const acc of all) {
+    if (acc.lastTabId !== tabId) continue;
+    if (isPlaceholderEmail(acc.email)) {
+      await db.accounts.delete(acc.accountKey);
+    } else {
+      await db.accounts.update(acc.accountKey, {
+        status: 'tab_closed',
+        lastTabId: undefined,
+        updatedAt: Date.now(),
+      });
+    }
+  }
 }
 
 /**
@@ -368,8 +535,33 @@ export async function createOutlookContainerAccount(
   }
 }
 
+function doesTabMatchAccount(
+  account: OutlookAccount,
+  tab: browser.Tabs.Tab,
+  info: ContentAccountInfo,
+  isPlaceholder: boolean,
+): boolean {
+  if (!info.loggedIn) return false;
+  if (info.provider && info.provider !== account.provider) return false;
+
+  if (account.provider === 'gmail' && isPlaceholder) {
+    const expectedSlot = account.origin.match(/\/mail\/u\/\d+/i)?.[0]?.toLowerCase();
+    const actualSlot = (info.origin || tab.url || '').match(/\/mail\/u\/\d+/i)?.[0]?.toLowerCase();
+    if (expectedSlot && actualSlot && expectedSlot !== actualSlot) {
+      return false;
+    }
+  }
+
+  return (
+    isPlaceholder ||
+    !info.email ||
+    info.email.toLowerCase() === account.email.toLowerCase()
+  );
+}
+
 /**
  * Resolves a live, verified tabId for a specific accountKey across Firefox containers or Chrome tabs.
+ * For Zoho, prefers an open tab hosting the live Mail UI (`mail.zoho.*`) over Workplace dashboards.
  */
 export async function resolveAccountTabId(accountKey: string): Promise<number | null> {
   const account = await db.accounts.get(accountKey);
@@ -385,13 +577,12 @@ export async function resolveAccountTabId(accountKey: string): Promise<number | 
         !useContainers || (tab.cookieStoreId || 'firefox-default') === account.cookieStoreId;
       if (tab && containerMatches) {
         const info = await queryTabAccountInfo(account.lastTabId);
-        if (
-          info?.loggedIn &&
-          (isPlaceholder ||
-            !info.email ||
-            info.email.toLowerCase() === account.email.toLowerCase())
-        ) {
-          return account.lastTabId;
+        if (info && doesTabMatchAccount(account, tab, info, isPlaceholder)) {
+          const isZohoDashboardOnly =
+            account.provider === 'zoho' && !/(?:^|\/\/)mail\.zoho\./i.test(info.origin || '');
+          if (!isZohoDashboardOnly) {
+            return account.lastTabId;
+          }
         }
       }
     } catch {
@@ -407,22 +598,31 @@ export async function resolveAccountTabId(accountKey: string): Promise<number | 
   }
 
   const tabs = await browser.tabs.query(queryInfo);
+  let bestTab: { id: number; origin: string; score: number } | null = null;
+
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
+    const inferred = inferProviderFromUrl(tab.url);
+    if (inferred && inferred !== account.provider) continue;
     const info = await queryTabAccountInfo(tab.id);
-    if (
-      info?.loggedIn &&
-      (isPlaceholder ||
-        !info.email ||
-        info.email.toLowerCase() === account.email.toLowerCase())
-    ) {
-      await db.accounts.update(accountKey, {
-        lastTabId: tab.id,
-        status: 'online',
-        updatedAt: Date.now(),
-      });
-      return tab.id;
+    if (info && doesTabMatchAccount(account, tab, info, isPlaceholder)) {
+      const effectiveOrigin = info.origin || account.origin;
+      const resolvedProvider: MailProvider = account.provider ?? inferred ?? 'outlook';
+      const score = scoreDiscoveredTab(tab, info, resolvedProvider, effectiveOrigin);
+      if (!bestTab || score > bestTab.score) {
+        bestTab = { id: tab.id, origin: effectiveOrigin, score };
+      }
     }
+  }
+
+  if (bestTab) {
+    await db.accounts.update(accountKey, {
+      lastTabId: bestTab.id,
+      origin: bestTab.origin,
+      status: 'online',
+      updatedAt: Date.now(),
+    });
+    return bestTab.id;
   }
 
   await db.accounts.update(accountKey, {

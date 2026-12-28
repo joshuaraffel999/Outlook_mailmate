@@ -1,4 +1,5 @@
 import type { ContentSendResult, SendEmailPayload } from '../shared/types';
+import { isPlaceholderEmail } from '../shared/platform';
 import { detectOutlookAccount } from './outlookAccount';
 import { OutlookSelectors, delayMs, waitForElement, waitUntil } from './outlookSelectors';
 
@@ -387,7 +388,7 @@ export async function sendEmailInOutlookTab(
         error: 'Outlook session is not logged in. Please sign in and resume the campaign.',
       };
     }
-    const expectedIsPlaceholder = /^tab-\d+@/i.test((payload.expectedEmail ?? '').trim());
+    const expectedIsPlaceholder = isPlaceholderEmail(payload.expectedEmail);
     if (
       payload.expectedEmail &&
       !expectedIsPlaceholder &&

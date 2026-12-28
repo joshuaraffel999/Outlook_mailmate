@@ -17,6 +17,7 @@ import {
 import {
   createOutlookContainerAccount,
   discoverOutlookAccounts,
+  markAccountTabClosed,
   reopenAccountTabInBackground,
   resolveAccountTabId,
 } from './accountRegistry';
@@ -51,8 +52,9 @@ browser.alarms.onAlarm.addListener((alarm) => {
   void runnerManager.handleAlarm(alarm.name);
 });
 
-// Auto-pause only the runner whose Outlook tab was closed
+// Auto-pause only the runner whose mail tab was closed, and mark its account closed immediately
 browser.tabs.onRemoved.addListener((tabId) => {
+  void markAccountTabClosed(tabId);
   void runnerManager.handleTabClosed(tabId);
 });
 

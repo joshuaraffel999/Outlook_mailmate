@@ -1,4 +1,5 @@
 import type { ContentAccountInfo, ContentSendResult, SendEmailPayload } from '../../shared/types';
+import { isPlaceholderEmail } from '../../shared/platform';
 import { delayMs, isElementVisible, waitForElement, waitUntil } from '../outlookSelectors';
 
 const EMAIL_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/;
@@ -51,6 +52,8 @@ function dispatchKey(el: HTMLElement, key: string, code: string, keyCode: number
   el.dispatchEvent(new KeyboardEvent('keyup', init));
 }
 
+const EXACT_EMAIL_RE = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
+
 function scanZohoStorageEmail(): string | undefined {
   const stores: Storage[] = [];
   try {
@@ -65,15 +68,30 @@ function scanZohoStorageEmail(): string | undefined {
   }
   for (const store of stores) {
     try {
-      for (let i = 0; i < store.length; i++) {
+      const limit = Math.min(store.length, 150);
+      for (let i = 0; i < limit; i++) {
         const key = store.key(i);
-        if (!key || !/user|mail|account|zuid|from|email/i.test(key)) continue;
-        const val = store.getItem(key) ?? '';
-        if (!val || val.length > 20_000) continue;
+        if (!key) continue;
+        const val = (store.getItem(key) ?? '').trim();
+        if (!val || val.length > 50_000) continue;
+
+        // Direct plain-string email stored under a user/account/zoho key
+        const unquoted = val.replace(/^["']|["']$/g, '').trim();
+        if (
+          EXACT_EMAIL_RE.test(unquoted) &&
+          /user|mail|account|zuid|from|email|login|profile|zm|wp/i.test(key) &&
+          isLikelyOwnMailboxEmail(unquoted)
+        ) {
+          return unquoted.toLowerCase();
+        }
+
+        // JSON payload with Zoho email fields
         const m = val.match(
-          /"(?:emailAddress|mailId|primaryEmail|email|fromAddress|userEmail)"\s*:\s*"([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})"/i,
+          /"(?:emailAddress|primaryEmailAddress|mailId|mail_id|primaryEmail|email|eMail|fromAddress|sendMailAddress|accountEmail|userEmail|loginName|userName|EMAIL_ID|zmail)"\s*:\s*"([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})"/i,
         );
-        if (m) return m[1].toLowerCase();
+        if (m && isLikelyOwnMailboxEmail(m[1])) {
+          return m[1].toLowerCase();
+        }
       }
     } catch {
       // ignore
@@ -116,7 +134,11 @@ export function detectZohoAccount(): ContentAccountInfo {
   const selectors = [
     '[data-testid*="profile" i]',
     '#ztb-profile-image',
+    '.ztb-profile',
     '.zmUserMail',
+    '.zmUserEmail',
+    '.zmLHSAccount',
+    '[data-account-email]',
     '.zmAppHeader [title*="@"]',
     '.zmAppHeader [aria-label*="@"]',
     'header [title*="@"]',
@@ -127,11 +149,21 @@ export function detectZohoAccount(): ContentAccountInfo {
     const nodes = document.querySelectorAll(sel);
     for (const el of Array.from(nodes)) {
       if (isInsideMessageList(el)) continue;
-      const combined = `${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('title') ?? ''} ${el.getAttribute('data-email') ?? ''} ${el.textContent ?? ''}`;
+      const combined = `${el.getAttribute('data-account-email') ?? ''} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('title') ?? ''} ${el.getAttribute('data-email') ?? ''} ${el.textContent ?? ''}`;
       const m = combined.match(EMAIL_RE);
       if (m && isLikelyOwnMailboxEmail(m[0])) {
         return { loggedIn: true, email: m[0].toLowerCase(), origin, provider: 'zoho' };
       }
+    }
+  }
+
+  // Strategy 1b: Meta tags carrying logged-in user email
+  const metas = document.querySelectorAll('meta[name*="email" i], meta[name*="user" i]');
+  for (const meta of Array.from(metas)) {
+    const content = meta.getAttribute('content') ?? '';
+    const m = content.match(EMAIL_RE);
+    if (m && isLikelyOwnMailboxEmail(m[0])) {
+      return { loggedIn: true, email: m[0].toLowerCase(), origin, provider: 'zoho' };
     }
   }
 
@@ -443,7 +475,7 @@ export async function sendEmailInZohoTab(payload: SendEmailPayload): Promise<Con
         error: 'Zoho Mail tab is not signed in. Please sign in and resume.',
       };
     }
-    const expectedIsPlaceholder = /^tab-\d+@/i.test((payload.expectedEmail ?? '').trim());
+    const expectedIsPlaceholder = isPlaceholderEmail(payload.expectedEmail);
     if (
       payload.expectedEmail &&
       !expectedIsPlaceholder &&
