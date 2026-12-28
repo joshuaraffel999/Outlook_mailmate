@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.3.1 (2026-12-28)
+
+### Fixed
+- **Zoho/Gmail Account Safety Check False Mismatch**: Synthetic placeholder addresses (`tab-<id>@workplace.zoho.com`) created before a tab's real email is detected are no longer passed as `expectedEmail` or allowed to trigger `ACCOUNT_MISMATCH` errors against the signed-in account.
+- **Duplicate "Scan Tabs" Entries**: Deduplicated tab scanning by `tab.id` and purged stale/superseded `tab-<id>@...` placeholders from IndexedDB so a single open tab no longer accumulates multiple entries.
+
+### Changed
+- **Strict Firefox vs. Chrome Split**:
+  - **Chrome build (`dist-chrome/`)**: strictly limited to **Gmail** and **Zoho Mail**.
+  - **Firefox build (`dist/`)**: strictly limited to **Outlook**.
+  - Enforced build-target provider isolation in both `accountRegistry.ts` and `content/index.ts`, and replaced hardcoded "Outlook"/"Firefox" UI/error strings with build-aware labels.
+
+## v1.3.0 (2026-12-28)
+
+### Added
+- **Chrome Extension — MailMate for Gmail & Zoho Mail**: Dual-target build (`npm run build:all`) producing both Firefox (`dist/`) and Chrome MV3 (`dist-chrome/`) extensions with Gmail & Zoho Mail/Workplace automation.
+
 ## v1.2.0 (2026-12-27)
 
 ### Added

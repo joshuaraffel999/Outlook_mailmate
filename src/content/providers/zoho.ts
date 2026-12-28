@@ -443,8 +443,10 @@ export async function sendEmailInZohoTab(payload: SendEmailPayload): Promise<Con
         error: 'Zoho Mail tab is not signed in. Please sign in and resume.',
       };
     }
+    const expectedIsPlaceholder = /^tab-\d+@/i.test((payload.expectedEmail ?? '').trim());
     if (
       payload.expectedEmail &&
+      !expectedIsPlaceholder &&
       account.email &&
       account.email.toLowerCase() !== payload.expectedEmail.toLowerCase()
     ) {

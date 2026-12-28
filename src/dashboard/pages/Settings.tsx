@@ -12,7 +12,11 @@ import {
 } from 'lucide-react';
 import type { AppSettings, OutlookAccount, SenderProfile, XPIKIModelInfo } from '../../shared/types';
 import { loadSettings, saveSettings } from '../../shared/settings';
-import { getSupportedProvidersLabel } from '../../shared/platform';
+import {
+  getBrowserDisplayName,
+  getSupportedProvidersLabel,
+  isChromeBuild,
+} from '../../shared/platform';
 import { db } from '../../shared/db';
 import { bgApi } from '../api';
 
@@ -382,16 +386,25 @@ export const Settings: React.FC<SettingsProps> = ({ accounts, onAccountsChanged 
               Per-Account Contact Profiles
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Each Outlook account has its own {'{{my_name}}'}, {'{{my_phone}}'},{' '}
-              {'{{my_email}}'}, and {'{{my_signature}}'}.
+              Each {getSupportedProvidersLabel()} account has its own {'{{my_name}}'},{' '}
+              {'{{my_phone}}'}, {'{{my_email}}'}, and {'{{my_signature}}'}.
             </p>
           </div>
         </div>
 
         {accounts.length === 0 ? (
           <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-4">
-            No Outlook accounts detected yet. Open Outlook Web in Firefox (in one or more
-            Multi-Account Containers) and click <strong>Scan Outlook Tabs</strong> in the top bar.
+            {isChromeBuild() ? (
+              <>
+                No {getSupportedProvidersLabel()} accounts detected yet. Open Gmail or Zoho Mail in{' '}
+                {getBrowserDisplayName()} tabs and click <strong>Scan Tabs</strong> in the top bar.
+              </>
+            ) : (
+              <>
+                No Outlook accounts detected yet. Open Outlook Web in Firefox (in one or more
+                Multi-Account Containers) and click <strong>Scan Tabs</strong> in the top bar.
+              </>
+            )}
           </div>
         ) : (
           <>

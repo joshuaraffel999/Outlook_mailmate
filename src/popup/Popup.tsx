@@ -67,7 +67,7 @@ export const Popup: React.FC = () => {
           type="button"
           onClick={() => void refresh()}
           className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-          title="Scan Outlook Tabs"
+          title={`Scan ${getSupportedProvidersLabel()} Tabs`}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>

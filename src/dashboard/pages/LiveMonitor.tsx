@@ -207,7 +207,7 @@ export const LiveMonitor: React.FC<LiveMonitorProps> = ({
               type="button"
               onClick={() => void bgApi.reopenAccountTab(account.accountKey, true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              title="Open this Outlook account in a dedicated background window"
+              title="Open this mail account in a dedicated background window"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               Dedicated BG Window

@@ -1,7 +1,7 @@
 import browser from 'webextension-polyfill';
 import type { ContentAccountInfo, MailProvider, OutlookAccount } from '../shared/types';
 import { db, defaultSenderProfile, getLocalDateString, makeAccountKey } from '../shared/db';
-import { isChromeBuild } from '../shared/platform';
+import { isAllowedProviderForBuild, isChromeBuild, isPlaceholderEmail } from '../shared/platform';
 
 export const OUTLOOK_URL_PATTERNS = [
   'https://outlook.live.com/*',
@@ -32,12 +32,23 @@ export function supportsFirefoxContainers(): boolean {
   return Boolean(!isChromeBuild() && browser.contextualIdentities?.query);
 }
 
-function inferProviderFromUrl(urlStr?: string): MailProvider {
-  if (!urlStr) return isChromeBuild() ? 'gmail' : 'outlook';
+function inferProviderFromUrl(urlStr?: string): MailProvider | null {
+  if (!urlStr) return null;
   const lower = urlStr.toLowerCase();
-  if (lower.includes('mail.google.com')) return 'gmail';
-  if (lower.includes('zoho.')) return 'zoho';
-  return 'outlook';
+  if (isChromeBuild()) {
+    if (lower.includes('mail.google.com')) return 'gmail';
+    if (lower.includes('zoho.')) return 'zoho';
+    return null;
+  }
+  if (
+    lower.includes('outlook.live.com') ||
+    lower.includes('outlook.office.com') ||
+    lower.includes('outlook.office365.com') ||
+    lower.includes('outlook.cloud.microsoft')
+  ) {
+    return 'outlook';
+  }
+  return null;
 }
 
 function providerDisplayBadge(provider: MailProvider): { name: string; color: string } {
@@ -155,18 +166,25 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
   ]);
 
   const seenOnlineKeys = new Set<string>();
+  const seenTabIds = new Set<number>();
+  const resolvedCookieStoresWithEmail = new Set<string>();
   const today = getLocalDateString();
   const useContainers = supportsFirefoxContainers();
 
   for (const tab of tabs) {
-    if (tab.id === undefined) continue;
-    const provider: MailProvider = inferProviderFromUrl(tab.url);
+    if (tab.id === undefined || seenTabIds.has(tab.id)) continue;
+    const provider = inferProviderFromUrl(tab.url);
+    if (!provider || !isAllowedProviderForBuild(provider)) continue;
+    seenTabIds.add(tab.id);
+
     const cookieStoreId = useContainers
       ? tab.cookieStoreId || 'firefox-default'
       : `chrome-${provider}`;
 
     let info = await queryTabAccountInfo(tab.id);
-    const resolvedProvider: MailProvider = info?.provider || provider;
+    const resolvedProvider: MailProvider =
+      info?.provider && isAllowedProviderForBuild(info.provider) ? info.provider : provider;
+    if (!isAllowedProviderForBuild(resolvedProvider)) continue;
 
     let origin =
       resolvedProvider === 'gmail'
@@ -215,14 +233,27 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
         }
       : providerDisplayBadge(resolvedProvider);
 
-    const email = info.email || `tab-${tab.id}@${host}`;
+    const realEmail =
+      info.email && !isPlaceholderEmail(info.email) ? info.email.trim().toLowerCase() : undefined;
+    const email = realEmail || `tab-${tab.id}@${host}`;
     const accountKey = makeAccountKey(cookieStoreId, email);
     seenOnlineKeys.add(accountKey);
 
-    if (info.email) {
+    if (realEmail) {
+      resolvedCookieStoresWithEmail.add(cookieStoreId);
+      // Remove any stale placeholder tied to this tab ID or host
       const stalePlaceholderKey = makeAccountKey(cookieStoreId, `tab-${tab.id}@${host}`);
       if (stalePlaceholderKey !== accountKey) {
         await db.accounts.delete(stalePlaceholderKey);
+      }
+      for (const acc of existingAccounts) {
+        if (
+          isPlaceholderEmail(acc.email) &&
+          (acc.lastTabId === tab.id || acc.cookieStoreId === cookieStoreId) &&
+          acc.accountKey !== accountKey
+        ) {
+          await db.accounts.delete(acc.accountKey);
+        }
       }
     }
 
@@ -248,6 +279,21 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
   }
 
   for (const acc of existingAccounts) {
+    // Delete accounts belonging to the other browser build's providers
+    if (!isAllowedProviderForBuild(acc.provider)) {
+      await db.accounts.delete(acc.accountKey);
+      continue;
+    }
+    // Never keep stale synthetic tab-<id>@host placeholders around as tab_closed zombies
+    if (isPlaceholderEmail(acc.email)) {
+      if (
+        !seenOnlineKeys.has(acc.accountKey) ||
+        resolvedCookieStoresWithEmail.has(acc.cookieStoreId)
+      ) {
+        await db.accounts.delete(acc.accountKey);
+      }
+      continue;
+    }
     if (!seenOnlineKeys.has(acc.accountKey) && acc.status === 'online') {
       await db.accounts.update(acc.accountKey, {
         status: 'tab_closed',
@@ -257,7 +303,8 @@ export async function discoverOutlookAccounts(): Promise<OutlookAccount[]> {
     }
   }
 
-  return db.accounts.orderBy('updatedAt').reverse().toArray();
+  const all = await db.accounts.orderBy('updatedAt').reverse().toArray();
+  return all.filter((acc) => isAllowedProviderForBuild(acc.provider));
 }
 
 /**
@@ -326,10 +373,10 @@ export async function createOutlookContainerAccount(
  */
 export async function resolveAccountTabId(accountKey: string): Promise<number | null> {
   const account = await db.accounts.get(accountKey);
-  if (!account) return null;
+  if (!account || !isAllowedProviderForBuild(account.provider)) return null;
 
   const useContainers = supportsFirefoxContainers();
-  const isPlaceholderEmail = /^tab-\d+@/.test(account.email);
+  const isPlaceholder = isPlaceholderEmail(account.email);
 
   if (account.lastTabId !== undefined) {
     try {
@@ -340,7 +387,7 @@ export async function resolveAccountTabId(accountKey: string): Promise<number | 
         const info = await queryTabAccountInfo(account.lastTabId);
         if (
           info?.loggedIn &&
-          (isPlaceholderEmail ||
+          (isPlaceholder ||
             !info.email ||
             info.email.toLowerCase() === account.email.toLowerCase())
         ) {
@@ -365,7 +412,7 @@ export async function resolveAccountTabId(accountKey: string): Promise<number | 
     const info = await queryTabAccountInfo(tab.id);
     if (
       info?.loggedIn &&
-      (isPlaceholderEmail ||
+      (isPlaceholder ||
         !info.email ||
         info.email.toLowerCase() === account.email.toLowerCase())
     ) {

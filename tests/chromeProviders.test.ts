@@ -317,4 +317,49 @@ describe('Chrome providers: Gmail and Zoho Mail adapters', () => {
       body: 'Hi Janish!',
     });
   });
+
+  it('ignores synthetic tab-<id>@workplace.zoho.com placeholder expectedEmail instead of failing safety check', async () => {
+    const header = document.createElement('header');
+    const avatar = document.createElement('div');
+    avatar.setAttribute('title', 'ren@trainerbridge.org');
+    header.appendChild(avatar);
+    document.body.appendChild(header);
+
+    const newMail = document.createElement('button');
+    newMail.setAttribute('data-action', 'compose');
+    newMail.textContent = 'New Mail';
+    mockVisible(newMail);
+    newMail.addEventListener('click', () => {
+      const compose = document.createElement('div');
+      compose.className = 'zmCompose';
+      const toInput = document.createElement('input');
+      toInput.setAttribute('aria-label', 'To');
+      mockVisible(toInput);
+      const subject = document.createElement('input');
+      subject.setAttribute('placeholder', 'Subject');
+      mockVisible(subject);
+      const body = document.createElement('div');
+      body.className = 'ze_area';
+      body.setAttribute('contenteditable', 'true');
+      mockVisible(body);
+      const sendBtn = document.createElement('button');
+      sendBtn.setAttribute('aria-label', 'Send');
+      mockVisible(sendBtn);
+      sendBtn.addEventListener('click', () => compose.remove());
+      compose.append(toInput, subject, body, sendBtn);
+      document.body.appendChild(compose);
+    });
+    document.body.appendChild(newMail);
+
+    const res = await sendEmailInZohoTab({
+      expectedEmail: 'tab-2131853018@workplace.zoho.com',
+      to: ['recipient@example.com'],
+      subject: 'Safety Check Test',
+      bodyHtml: '<div>Hello</div>',
+      bodyText: 'Hello',
+      dryRunMode: 'off',
+    });
+
+    expect(res).toEqual({ ok: true, mode: 'off' });
+  });
 });

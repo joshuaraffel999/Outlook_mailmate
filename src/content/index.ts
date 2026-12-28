@@ -1,26 +1,38 @@
 import browser from 'webextension-polyfill';
 import type { ContentAccountInfo, MailProvider, SendEmailPayload } from '../shared/types';
+import { isChromeBuild } from '../shared/platform';
 import { detectOutlookAccount } from './outlookAccount';
 import { abortActiveOutlookSend, sendEmailInOutlookTab } from './outlookAutomation';
 import { abortActiveGmailSend, detectGmailAccount, sendEmailInGmailTab } from './providers/gmail';
 import { abortActiveZohoSend, detectZohoAccount, sendEmailInZohoTab } from './providers/zoho';
 
-function detectCurrentProvider(): MailProvider {
+function detectCurrentProvider(): MailProvider | null {
   const host = window.location.hostname.toLowerCase();
-  if (host.includes('mail.google.com')) return 'gmail';
-  if (host.includes('zoho.')) return 'zoho';
-  return 'outlook';
+  if (isChromeBuild()) {
+    if (host.includes('mail.google.com')) return 'gmail';
+    if (host.includes('zoho.')) return 'zoho';
+    return null;
+  }
+  if (
+    host.includes('outlook.live.com') ||
+    host.includes('outlook.office.com') ||
+    host.includes('outlook.office365.com') ||
+    host.includes('outlook.cloud.microsoft')
+  ) {
+    return 'outlook';
+  }
+  return null;
 }
 
 /**
- * Prevents cross-frame races when all_frames: true is enabled for Zoho Workplace:
- * - Gmail & Outlook only respond in the top frame (ignore internal sandbox/chat iframes).
- * - Zoho Workplace outer wrapper (workplace.zoho.*) stays silent when it embeds a child
- *   mail.zoho.* iframe so ONLY the actual Mail iframe handles DETECT_ACCOUNT & SEND_EMAIL.
+ * Prevents cross-frame races and enforces build-target separation:
+ * - Chrome build: Gmail (top frame only) & Zoho Mail (mail.zoho.* iframe or standalone workplace).
+ * - Firefox build: Outlook Web only (top frame only).
  */
 function shouldThisFrameHandleMessages(): boolean {
   const host = window.location.hostname.toLowerCase();
   const provider = detectCurrentProvider();
+  if (!provider) return false;
 
   if (provider === 'gmail' || provider === 'outlook') {
     return window === window.top;
@@ -44,20 +56,30 @@ function detectAccountForCurrentSite(): ContentAccountInfo {
   const provider = detectCurrentProvider();
   if (provider === 'gmail') return detectGmailAccount();
   if (provider === 'zoho') return detectZohoAccount();
-  return { ...detectOutlookAccount(), provider: 'outlook' };
+  if (provider === 'outlook') return { ...detectOutlookAccount(), provider: 'outlook' };
+  return { loggedIn: false, origin: window.location.origin };
 }
 
 function sendEmailForCurrentSite(payload: SendEmailPayload) {
   const provider = detectCurrentProvider();
   if (provider === 'gmail') return sendEmailInGmailTab(payload);
   if (provider === 'zoho') return sendEmailInZohoTab(payload);
-  return sendEmailInOutlookTab(payload);
+  if (provider === 'outlook') return sendEmailInOutlookTab(payload);
+  return Promise.resolve({
+    ok: false,
+    mode: payload.dryRunMode,
+    code: 'UI_NOT_READY' as const,
+    error: 'Unsupported mail provider for this browser build.',
+  });
 }
 
 function abortActiveSendForCurrentSite(): void {
-  abortActiveOutlookSend();
-  abortActiveGmailSend();
-  abortActiveZohoSend();
+  if (isChromeBuild()) {
+    abortActiveGmailSend();
+    abortActiveZohoSend();
+  } else {
+    abortActiveOutlookSend();
+  }
 }
 
 let keepaliveActive = false;

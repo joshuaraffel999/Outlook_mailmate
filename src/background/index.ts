@@ -10,6 +10,11 @@ import { db } from '../shared/db';
 import { loadSettings } from '../shared/settings';
 import { plainTextToHtml } from '../shared/templateEngine';
 import {
+  getBrowserDisplayName,
+  getSupportedProvidersLabel,
+  isPlaceholderEmail,
+} from '../shared/platform';
+import {
   createOutlookContainerAccount,
   discoverOutlookAccounts,
   reopenAccountTabInBackground,
@@ -59,7 +64,7 @@ browser.runtime.onStartup.addListener(() => {
       await db.campaigns.update(c.id, {
         status: 'paused',
         nextSendAt: undefined,
-        lastError: 'Paused automatically after Firefox restarted. Click Resume to continue.',
+        lastError: `Paused automatically after ${getBrowserDisplayName()} restarted. Click Resume to continue.`,
         updatedAt: Date.now(),
       });
     }
@@ -294,14 +299,15 @@ async function handleTestBackgroundDraft(
   if (tabId === null) {
     return {
       ok: false,
-      error: `No open logged-in Outlook tab found for ${account.email} in container "${account.containerName}".`,
+      error: `No open logged-in ${getSupportedProvidersLabel()} tab found for ${account.email} (${account.containerName}).`,
     };
   }
 
+  const verifiedEmail = isPlaceholderEmail(account.email) ? '' : account.email;
   const bodyText = `This is a MailMate background-tab test draft created at ${new Date().toLocaleTimeString()} without stealing your tab focus.\n\nYou can safely delete this draft.`;
   const payload: SendEmailPayload = {
-    expectedEmail: account.email,
-    to: [account.email],
+    expectedEmail: verifiedEmail,
+    to: verifiedEmail ? [verifiedEmail] : [],
     subject: `[MailMate Background Test] ${new Date().toLocaleTimeString()}`,
     bodyHtml: plainTextToHtml(bodyText),
     bodyText,

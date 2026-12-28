@@ -387,8 +387,10 @@ export async function sendEmailInOutlookTab(
         error: 'Outlook session is not logged in. Please sign in and resume the campaign.',
       };
     }
+    const expectedIsPlaceholder = /^tab-\d+@/i.test((payload.expectedEmail ?? '').trim());
     if (
       payload.expectedEmail &&
+      !expectedIsPlaceholder &&
       account.email &&
       account.email.toLowerCase() !== payload.expectedEmail.toLowerCase()
     ) {

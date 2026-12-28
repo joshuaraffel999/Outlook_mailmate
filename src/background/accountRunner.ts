@@ -17,6 +17,12 @@ import { computeNextDelayMs, formatDuration } from '../shared/intervalPresets';
 import { plainTextToHtml, renderTemplate } from '../shared/templateEngine';
 import { loadSettings } from '../shared/settings';
 import { resolveAccountTabId } from './accountRegistry';
+import {
+  getBrowserDisplayName,
+  getSupportedProvidersLabel,
+  isChromeBuild,
+  isPlaceholderEmail,
+} from '../shared/platform';
 import { DEFAULT_GITHUB_OPTIONS, inspectGitHubTarget } from './githubClient';
 import { promptRequestsGitHubScan, tailorEmailWithXpiki } from './xpikiClient';
 
@@ -132,7 +138,10 @@ export class MultiAccountRunnerManager {
         : getCampaignAccountKeys(campaign);
 
     if (assignedKeys.length === 0) {
-      return { ok: false, error: 'Select at least one Outlook account before starting.' };
+      return {
+        ok: false,
+        error: `Select at least one ${getSupportedProvidersLabel()} account before starting.`,
+      };
     }
 
     // Check global concurrency limit (default 10, user-configurable)
@@ -156,7 +165,7 @@ export class MultiAccountRunnerManager {
     if (eligibleKeys.length === 0) {
       return {
         ok: false,
-        error: `Assigned Outlook account(s) are already busy: ${conflicts.join(', ')}.`,
+        error: `Assigned ${getSupportedProvidersLabel()} account(s) are already busy: ${conflicts.join(', ')}.`,
       };
     }
 
@@ -181,10 +190,12 @@ export class MultiAccountRunnerManager {
     }
 
     if (readyAccounts.length === 0) {
+      const providers = getSupportedProvidersLabel();
       return {
         ok: false,
-        error:
-          'No open, logged-in Outlook tab found for the selected account(s). Open Outlook in the matching Firefox container(s) and try again.',
+        error: isChromeBuild()
+          ? `No open, logged-in ${providers} tab found for the selected account(s). Open ${providers} in Chrome and try again.`
+          : 'No open, logged-in Outlook tab found for the selected account(s). Open Outlook in the matching Firefox container(s) and try again.',
       };
     }
 
@@ -344,13 +355,15 @@ export class MultiAccountRunnerManager {
           campaignId,
           accountKey: runner.accountKey,
           level: 'warn',
-          message: `Outlook tab for ${runner.accountKey} was closed.`,
+          message: `Mail tab for ${runner.accountKey} was closed.`,
         });
         // Only pause the whole campaign if NO other pool accounts remain running
         if (this.getActiveRunnersForCampaign(campaignId).length === 0) {
           await this.pauseCampaign(
             campaignId,
-            'Bound Outlook tab was closed. Reopen it in the original container and click Resume.',
+            isChromeBuild()
+              ? 'Bound mail tab was closed. Reopen it in Chrome and click Resume.'
+              : 'Bound Outlook tab was closed. Reopen it in the original container and click Resume.',
           );
         }
       }
@@ -656,14 +669,17 @@ export class MultiAccountRunnerManager {
       const finalBodyHtml = plainTextToHtml(finalBodyText);
       const emails = batch.map((r) => r.email);
 
+      const verifiedAccountEmail =
+        account?.email && !isPlaceholderEmail(account.email) ? account.email : '';
+
       const payload: SendEmailPayload = {
-        expectedEmail: account?.email ?? '',
+        expectedEmail: verifiedAccountEmail,
         to:
           campaign.deliveryMode === 'bulk'
             ? campaign.bulkConfig.field === 'to'
               ? emails
-              : account?.email
-              ? [account.email]
+              : verifiedAccountEmail
+              ? [verifiedAccountEmail]
               : []
             : emails,
         cc:
@@ -697,7 +713,7 @@ export class MultiAccountRunnerManager {
           await this.retireAccountOrPauseCampaign(
             runner,
             campaign,
-            `Outlook tab for ${account?.email || accountKey} is unavailable. Reopen and resume.`,
+            `${getSupportedProvidersLabel()} tab for ${account?.email || accountKey} is unavailable. Reopen and resume.`,
           );
           return;
         }
@@ -715,7 +731,7 @@ export class MultiAccountRunnerManager {
             ok: false,
             mode: campaign.scheduleConfig.dryRunMode,
             code: 'UI_NOT_READY',
-            error: `Could not communicate with Outlook tab: ${
+            error: `Could not communicate with ${getBrowserDisplayName()} mail tab: ${
               err instanceof Error ? err.message : String(err)
             }`,
           };

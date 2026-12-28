@@ -15,6 +15,7 @@ import {
   formatDuration,
   getIntervalBoundsSec,
 } from '../../shared/intervalPresets';
+import { getBrowserDisplayName, getSupportedProvidersLabel } from '../../shared/platform';
 
 interface ScheduleConfiguratorProps {
   deliveryMode: DeliveryMode;
@@ -312,9 +313,9 @@ export const ScheduleConfigurator: React.FC<ScheduleConfiguratorProps> = ({
           <div className="flex flex-wrap gap-2">
             {(
               [
-                { id: 'off', label: 'Live Send via Outlook' },
-                { id: 'save_draft', label: 'Save to Outlook Drafts (Safe Test)' },
-                { id: 'simulate', label: 'Simulate Only (No Outlook Touch)' },
+                { id: 'off', label: `Live Send via ${getSupportedProvidersLabel()}` },
+                { id: 'save_draft', label: 'Save to Drafts (Safe Test)' },
+                { id: 'simulate', label: 'Simulate Only (No Mail Tab Touch)' },
               ] as { id: DryRunMode; label: string }[]
             ).map((opt) => (
               <button
@@ -338,9 +339,9 @@ export const ScheduleConfigurator: React.FC<ScheduleConfiguratorProps> = ({
         <div className="flex items-start gap-2 text-[11px] text-slate-500 bg-blue-50/60 border border-blue-100 rounded-lg p-2.5">
           <ShieldCheck className="w-4 h-4 text-brand-600 shrink-0 mt-0.5" />
           <span>
-            Sending runs silently in the background on this campaign&apos;s dedicated Outlook tab. You
-            can keep working on other tabs or even close this dashboard — Firefox will continue
-            sending and notify you when done.
+            Sending runs silently in the background on this campaign&apos;s dedicated mail tab. You
+            can keep working on other tabs or even close this dashboard — {getBrowserDisplayName()}{' '}
+            will continue sending and notify you when done.
           </span>
         </div>
       </div>

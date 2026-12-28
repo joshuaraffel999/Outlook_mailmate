@@ -512,7 +512,7 @@ export const CampaignWizard: React.FC<CampaignWizardProps> = ({
                 <strong>
                   Multi-Account Pool ({getSelectedAccountKeys(campaign).length} accounts):
                 </strong>{' '}
-                Recipients will be distributed round-robin concurrently across all selected Outlook
+                Recipients will be distributed round-robin concurrently across all selected mail
                 accounts, using each account&apos;s own sender profile and daily limit.
               </div>
             )}

@@ -448,8 +448,10 @@ export async function sendEmailInGmailTab(payload: SendEmailPayload): Promise<Co
         error: 'Gmail tab is not signed in. Sign in and resume the campaign.',
       };
     }
+    const expectedIsPlaceholder = /^tab-\d+@/i.test((payload.expectedEmail ?? '').trim());
     if (
       payload.expectedEmail &&
+      !expectedIsPlaceholder &&
       account.email &&
       account.email.toLowerCase() !== payload.expectedEmail.toLowerCase()
     ) {
